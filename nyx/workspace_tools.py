@@ -39,7 +39,7 @@ def capture(root, scope, rect=None):
         import win32gui as gui
         import win32ui
         import ctypes
-        guard.check(root)
+        guard.check(root, observation=True)
         if gui.IsIconic(root):
             raise ValueError("Window minimized")
         l, t, r, b = gui.GetWindowRect(root)
@@ -52,7 +52,7 @@ def capture(root, scope, rect=None):
         bmp = win32ui.CreateBitmap()
         try:
             bmp.CreateCompatibleBitmap(source, w, h)
-            old = buf.SelectObject(bmp)
+            buf.SelectObject(bmp)
             if not ctypes.windll.user32.PrintWindow(ctypes.c_void_p(root), ctypes.c_void_p(buf.GetSafeHdc()), 2):
                 raise OSError("This app does not support window capture")
             im = Image.frombytes("RGB", (w, h), bmp.GetBitmapBits(True), "raw", "BGRX")

@@ -39,7 +39,7 @@ class Guard:
         if self.held or time.monotonic() < self.busy_until:
             raise BlockingIOError("Target busy; observe again before retrying")
 
-    def check(self, hwnd, release=False, wait=False):
+    def check(self, hwnd, release=False, wait=False, observation=False):
         if not independent():
             return
         import win32gui as gui
@@ -50,7 +50,9 @@ class Guard:
             if not release and (gui.IsIconic(root) or not gui.IsWindowVisible(root)):
                 raise PermissionError("Target unavailable; refusing to activate it")
             try:
-                self.validate(hwnd, win32process.GetWindowThreadProcessId(root), root, release)
+                self.validate(hwnd, win32process.GetWindowThreadProcessId(root), root, release or observation)
+                if observation and self.stop.is_set():
+                    raise PermissionError("Stopped")
                 return
             except BlockingIOError:
                 if time.monotonic() >= end:

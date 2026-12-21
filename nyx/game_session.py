@@ -131,7 +131,18 @@ class Worker:
             game = self.args["game"]
             grid = parse(game, self.args["grid"])
             frame = lambda: capture(self.root, "window")
-            reader = Grid(frame(), self.args["box"], grid)
+            image = frame()
+            import grid as lattice
+            found = lattice.find(np.asarray(image)[:, :, ::-1])
+            box = self.args.get("box")
+            if found and (found.rows, found.cols) == (len(grid), len(grid[0])):
+                normalized = [round(1000*v/(image.height if i%2 else image.width))
+                              for i, v in enumerate(found.rect)]
+                if not box or max(abs(a-b) for a,b in zip(normalized, box)) <= 35:
+                    box = normalized
+            if not box:
+                raise ValueError("Grid not located; provide board box")
+            reader = Grid(image, box, grid)
             self.status = "running"
             while not self.stopped():
                 if self.paused.is_set():

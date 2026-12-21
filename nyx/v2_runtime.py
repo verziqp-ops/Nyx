@@ -41,6 +41,25 @@ from v2_live_adapter import ActionSpec, GeminiLiveTransport, build_uia_candidate
 
 
 
+@dataclass(frozen=True)
+class FocusInfo:
+    identity: tuple
+    rect: Rect
+    kind: int
+    name: str
+    is_text: bool
+
+
+def typing_refusal_for(kind, readonly, text):
+    if kind is None or not any(c.isalpha() for c in text):
+        return None
+    if kind == 50030 and readonly:
+        return "Cannot type on a read-only page"
+    if kind not in (50003, 50004, 50030):
+        return "Focused control is not a text field"
+    return None
+
+
 def _duck_hud_at(point) -> None:
     """If Nyx's own launcher bar covers this point, hide it for a moment (it comes
     back by itself) before the click. Proactive, not only after a refusal: its reply panel
@@ -102,6 +121,9 @@ class DisplayDesk:
         self.monitor = {"left": left, "top": top, "width": right - left, "height": bottom - top}
         self.execute = bool(execute)
         self.quality = int(quality)
+        self.keep_focus_for_run = os.getenv("NYX_INPUT_MODE", "shared") == "shared"
+        self._run_previous = None
+        self._blocked_field = None
         self._send = send
         self._grab = grab
         self.virtual_pointer = bool(virtual_pointer)
@@ -127,6 +149,24 @@ class DisplayDesk:
     def frame(self, *, transient: bool = False) -> bytes:
         import cv2
         import numpy as np
+        if independent() and self.execute and self.fence_root and os.getenv("NYX_VIEW") != "display":
+            from workspace_tools import capture
+            import win32gui
+            crop = getattr(self, "frame_crop", None)
+            bounds = win32gui.GetWindowRect(self.fence_root)
+            if crop and tuple(crop) != bounds:
+                raise BlockingIOError("Window moved; observe again")
+            # Never expose an unrelated window that happens to cover this target.
+            im = capture(self.fence_root, "window")
+            pixels = np.asarray(im)[:, :, ::-1]
+            if not transient:
+                self.window_pixels = pixels
+                self.last_pixels = None  # a window frame is not a display-sized change reference
+            self.locked_bounds = bounds
+            ok, data = cv2.imencode(".jpg", np.ascontiguousarray(pixels), [cv2.IMWRITE_JPEG_QUALITY, self.quality])
+            if not ok:
+                raise RuntimeError("JPEG encoding failed")
+            return data.tobytes()
         if self._grab is None:
             import mss
             # asyncio.to_thread can switch workers; MSS handles are thread-local.
@@ -273,7 +313,7 @@ class DisplayDesk:
             return None
         if getattr(self, "background", False) and self._inside_root(point):
             import bg_input
-            if bg_input.is_chromium(self.fence_root):
+            if independent() or bg_input.is_chromium(self.fence_root):
                 # Background Chrome: input is posted to the target window itself, so it cannot
                 # reach another app. The hit test here fell through Chrome's click-through page
                 # surface to the desktop and refused 1 in 3 clicks on YouTube (12-18).
@@ -651,7 +691,11 @@ class DisplayDesk:
         if getattr(self, "background", False) and self.execute:
             if independent():
                 try:
+                    import win32gui
                     guard.check(self._bg_root(), wait=True)
+                    bounds = getattr(self, "locked_bounds", None)
+                    if bounds and win32gui.GetWindowRect(self._bg_root()) != bounds:
+                        return {"error": "Window moved; refresh before input"}
                     return self._run_actions(actions)
                 except (PermissionError, BlockingIOError) as exc:
                     return {"error": str(exc)}
@@ -697,8 +741,48 @@ class DisplayDesk:
 
     def release_focus(self) -> None:
         prev, self._hold, self._held_prev = getattr(self, "_held_prev", None), False, None
-        if prev:
+        if prev and self.keep_focus_for_run:
+            self._run_previous = self._run_previous or prev
+        elif prev:
             self._give_back_focus(prev)
+
+    def finish_run_focus(self):
+        previous, self._run_previous = self._run_previous, None
+        if previous and not independent():
+            self._give_back_focus(previous)
+
+    def _probe_field(self):
+        probe = getattr(self, "focus_probe", None)
+        if probe:
+            return probe()
+        if not independent() or not self._bg_root():
+            return None
+        try:
+            import bg_input
+            el = bg_input.focused_in(self._bg_root())
+            r = el.CurrentBoundingRectangle
+            return FocusInfo(tuple(el.GetRuntimeId()), (r.left, r.top, r.right, r.bottom),
+                             el.CurrentControlType, el.CurrentName or "editor",
+                             el.CurrentControlType in (50003, 50004))
+        except Exception:
+            return None
+
+    def _verify_click_focus(self, before, point):
+        self._blocked_field = None
+        if not before:
+            return
+        l, t, r, b = before.rect
+        if l <= point[0] < r and t <= point[1] < b:
+            return
+        target_field = getattr(self, "text_field_at", lambda p: False)
+        if not before.is_text and not target_field(point):
+            return
+        after = self._probe_field()
+        if after and before.identity == after.identity:
+            setter = getattr(self, "focus_setter", None)
+            if setter and not independent() and setter(point):
+                return
+            self._blocked_field = before
 
     def _borrow_focus(self, root: int) -> int | None:
         """Bring root (on this display) forward; return the window to give focus back to."""
@@ -714,6 +798,10 @@ class DisplayDesk:
     def _give_back_focus(self, previous: int) -> None:
         # Never hand focus back to an invisible window (a service window had stolen it;
         # giving it back re-broke every following keystroke).
+        if independent():
+            return
+        if self.fence_root and ctypes.windll.user32.GetForegroundWindow() != self.fence_root:
+            return  # the user already switched away
         if ctypes.windll.user32.IsWindowVisible(previous):
             _force_foreground(previous)
 
@@ -790,6 +878,7 @@ class DisplayDesk:
                     x, y = self.screen_point(int(parts[1]), int(parts[2]))
                 except ValueError as exc:
                     return {"error": str(exc)}
+                before = self._probe_field() if op == "clickpx" else None
                 if self.virtual_pointer:
                     err = self._virtual_mouse(op, x, y)
                     if err:
@@ -803,6 +892,8 @@ class DisplayDesk:
                     events = _mouse_events(op, x, y)
                     if sender(events) != len(events):
                         return {"error": "Windows rejected SendInput"}
+                if op == "clickpx":
+                    self._verify_click_focus(before, (x, y))
                 self.sent.append((op, x, y))
             elif op == "dragpx":
                 if len(parts) != 5:
@@ -859,6 +950,11 @@ class DisplayDesk:
                         return {"error": "Windows rejected SendInput"}
                 self.sent.append(("scroll", notches))
             elif op == "type":
+                if self._blocked_field:
+                    current = self._probe_field()
+                    if not current or current.identity == self._blocked_field.identity:
+                        return {"error": "Click did not move focus from " + self._blocked_field.name}
+                    self._blocked_field = None
                 text = action.split(" ", 1)[1] if " " in action else ""
                 if not text:
                     return {"error": "empty type text"}
@@ -950,6 +1046,8 @@ class DisplayDesk:
                 if parts[1].strip().lower() in ("enter", "return") and getattr(self, "_typed_in", None):
                     self._entered_since_type = True
                 combo = parts[1].lower()
+                if _moves_focus(combo):
+                    self._blocked_field = None
                 # Remember which field Tab leaves, so typing can check it really moved on.
                 probe = getattr(self, "caret_probe", None)
                 self.tab_from = None
@@ -1370,6 +1468,8 @@ def ensure_foreground(hwnd: int, tries: int = 3) -> bool:
     test window sat grey behind it. Raise it to the top of the z-order even if activation
     is still refused, so it is at least visible to the video.
     """
+    if independent():
+        return False
     user = ctypes.windll.user32
     for _ in range(tries):
         if _force_foreground(hwnd):
@@ -1384,6 +1484,8 @@ def ensure_foreground(hwnd: int, tries: int = 3) -> bool:
 def focus_main_content(root: int) -> bool:
     """If the app's window frame itself has focus (Chrome: keys then go nowhere), give it
     to the page: the first Document inside the window."""
+    if independent():
+        return False
     import comtypes
     import comtypes.client
     import win32gui
@@ -2020,6 +2122,22 @@ class V2Runtime:
             raise RuntimeError("preview only: input not dispatched")
         return result
 
+    def add_to_selection(self, point):
+        if not self.desk.execute:
+            raise RuntimeError("Cannot select in preview")
+        if independent():
+            return {"error": "Modified selection requires shared input"}
+        adder = getattr(self, "select_adder", None)
+        if adder:
+            result = adder(point)
+        else:
+            l, t = self.desk.rect[:2]
+            result = self._desk_cmds([f"modclickpx ctrl {point[0]-l} {point[1]-t}"],
+                                     self.root_provider() if self.root_provider else None)
+        if result.get("ok"):
+            self.desk.sent.append(("addsel", *point))
+        return result
+
     def _spec_to_step(
         self,
         spec: ActionSpec,
@@ -2049,11 +2167,15 @@ class V2Runtime:
             lab = spec.target_label or ""
             field = lab.split(":", 1)[1].strip() if lab.lower().startswith(("edit:", "cmb:")) else None
 
+            extend = spec.op == "click" and (spec.keys or "").lower() == "ctrl"
+
             def _click(c=op_cmd, p=local, f=field):
+                if extend:
+                    return self.add_to_selection(spec.point)
                 self.desk.expect_field = f
                 return self._desk_input(c, p)
             return Step(
-                name=f"v2_{spec.op}_{scene_id}_{intent_id}_{index}",
+                name=f"v2_{'addsel' if extend else spec.op}_{scene_id}_{intent_id}_{index}",
                 action=_click,
                 approach=lambda p=local: self._desk_input("movepx", p),
                 stamp=stamp,

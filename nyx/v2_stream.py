@@ -2132,6 +2132,8 @@ def instant_command(said: str):
     """A whole utterance that is exactly one short command, else None ("stop the video at
     two minutes" is not a command; "Stop." is)."""
     import re as _re
+    if _re.fullmatch(r"\s*(?:стоп|зупинись|зупинися|остановись)[.!? ]*", said, _re.I):
+        return ("stop", None)
     words = _re.sub(r"[^a-z ]", "", said.casefold()).strip()
     words = _re.sub(r"^(nyx|okay|ok|please|now)\s+", "", words)
     words = _re.sub(r"\s+(please|now)$", "", words)
@@ -2574,6 +2576,7 @@ class StreamAgent:
         self.desk = desk
         self.bus = bus
         self.root = root
+        self.app_only = os.environ.get("NYX_VIEW") != "display"
         self.log = log
         # Reused for its step builder, UIA candidates, fences and executor only; its own
         # per-turn transport is never used here.
@@ -4634,6 +4637,15 @@ class StreamAgent:
         if sent is None:
             sent = self._last_sent = {}
         result = dict(result)
+        if _get(call, "name", "") == "act":
+            from v2_live_adapter import MAX_MICRO_STEPS
+            raw = _get(call, "args", {}) or {}
+            batch = raw.get("steps") if isinstance(raw, dict) else None
+            if isinstance(batch, list):
+                count = sum(isinstance(s, dict) and str(s.get("op", "")).lower() not in
+                            ("wait", "sleep", "delay", "pause") for s in batch)
+                if count > MAX_MICRO_STEPS:
+                    result["steps_not_run"] = count - MAX_MICRO_STEPS
         act_actions = getattr(self, "_last_act_actions", ()) or ()
         self._last_act_actions = ()
         added = getattr(self, "_user_added", "")
@@ -6394,6 +6406,8 @@ class StreamAgent:
         try:
             import win32gui
             import win32process
+            if independent():
+                return win32gui.GetWindowRect(self.root)
             pid = win32process.GetWindowThreadProcessId(self.root)[1]
             d = self.desk.rect
             rects = [win32gui.GetWindowRect(self.root)]
@@ -6424,7 +6438,9 @@ class StreamAgent:
             pix = getattr(self.desk, "last_pixels", None)
             l, t, r, b = self.payload.bounds
             dl, dt = self.desk.rect[0], self.desk.rect[1]
-            if pix is not None:
+            if pix is None and getattr(self.desk, "window_pixels", None) is not None:
+                val = _grid.find(self.desk.window_pixels, origin=(l, t))
+            elif pix is not None:
                 crop = pix[max(0, t - dt):max(0, b - dt), max(0, l - dl):max(0, r - dl)]
                 val = _grid.find(crop, origin=(max(l, dl), max(t, dt)))
         except Exception:
@@ -6499,6 +6515,8 @@ class StreamAgent:
             pix = self.desk.last_pixels
             l, t, r, b = self.payload.bounds
             dl, dt = self.desk.rect[0], self.desk.rect[1]
+            if pix is None and getattr(self.desk, "window_pixels", None) is not None:
+                return _grid.find(self.desk.window_pixels, origin=(l, t))
             val = _grid.find(pix[max(0, t - dt):max(0, b - dt), max(0, l - dl):max(0, r - dl)],
                              origin=(max(l, dl), max(t, dt)))
         except Exception:
@@ -6891,7 +6909,7 @@ class StreamAgent:
         """Browser only: deterministic proof a done() claim is wrong, from the window title.
         12-18 real set: 'started playing SaWaDiKa by Lisa' on 'Laissez Faire In Paradise', and
         'a different artist' on the very page it was asked from."""
-        if os.environ.get("SLIP_TITLE_CHECK", "0") == "0" or not self.root:
+        if not self.root:
             # Off by default (12-18, Kryzern): it bounced correct answers whose names are not in
             # the tab title; the end check judges the real screen instead. SLIP_TITLE_CHECK=1 on.
             return None
@@ -7663,6 +7681,7 @@ class StreamAgent:
                                 # "unverified" (the bounce cost a lookup ~8 s of extra scrolling).
                                 mismatch = (await asyncio.to_thread(self._title_mismatch, claim)
                                             if verdict_status == "unverified"
+                                            and os.environ.get("SLIP_TITLE_CHECK", "0") != "0"
                                             and not getattr(self, "_title_bounced", False) else None)
                                 look = None
                                 if (verdict_status == "unverified" and not getattr(self, "_image_checked", False)
@@ -7965,7 +7984,12 @@ class StreamAgent:
                                     sigs = (sigs + [(desc, str(result.get("status")),
                                                      str(result.get("reason") or "")[:80])])[-3:]
                                 _fail_sigs = sigs
-                                stuck = failures >= 6 or (len(sigs) == 3 and len(set(sigs)) == 1)
+                                # An abstention sends no input. Allow one additional observation
+                                # before stopping; never repeat a failed side effect a fourth time.
+                                raw_call = _get(call, "args", {}) or {}
+                                abstain = isinstance(raw_call, dict) and raw_call.get("abstain")
+                                stuck = failures >= 6 or (len(sigs) == 3 and len(set(sigs)) == 1
+                                                         and (not abstain or failures >= 4))
                             else:
                                 failures = 0 if result.get("ok") else failures + 1
                                 stuck = failures >= 3
@@ -8056,6 +8080,8 @@ class StreamAgent:
             status = "timeout"
         finally:
             stop.set()
+            if hasattr(self.desk, "finish_run_focus"):
+                self.desk.finish_run_focus()
             if getattr(self, "_board", None):
                 self._board.cancel.set()
             if getattr(self, "_rx_pump", None) is not None:
@@ -8256,6 +8282,12 @@ async def _run_cli(args: argparse.Namespace) -> int:
     import win32gui
     print(f"target window: {win32gui.GetWindowText(root)!r} ({root}) | mode: stream", flush=True)
     desk.fence_root = root
+    expected_pid = os.environ.get("NYX_TARGET_PID")
+    if expected_pid:
+        import win32process
+        if not win32gui.IsWindow(root) or win32process.GetWindowThreadProcessId(root)[1] != int(expected_pid):
+            print("Selected window closed or changed. Select it again.", flush=True)
+            return 2
     if independent():
         if not desk.background:
             raise RuntimeError("Independent input requires SLIP_BACKGROUND=1")
