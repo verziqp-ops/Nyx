@@ -3172,6 +3172,12 @@ class StreamAgent:
             crop = self._app_rect()
             self.desk.frame_crop = crop
             jpeg = await asyncio.to_thread(self.desk.frame)
+            unavailable = getattr(self.desk, "capture_error", None)
+            if unavailable and unavailable != getattr(self, "_capture_error", None):
+                self.log("[window] " + unavailable)
+                if getattr(self, "overlay", None):
+                    self.overlay.show("working", "Window unavailable · input paused")
+            self._capture_error = unavailable
             if background and (self._busy or (self.payload and self.payload.images[0] == jpeg)):
                 return
             settled = (getattr(self, "_last_settle", None) or {}).get("result") in (
@@ -7823,6 +7829,11 @@ class StreamAgent:
                                 await self._respond(call, result)
                                 self._last_activity = time.perf_counter()
                                 continue
+                            if (independent() and getattr(self.desk, "capture_error", None)
+                                    and name in ("act", "find", "files", "point_out")):
+                                await self._respond(call, {"ok": False, "reason": self.desk.capture_error})
+                                await self.send_frame()
+                                continue
                             if name == "workspace":
                                 from workspace_tools import dispatch
                                 result = await dispatch(self, _get(call, "args", {}) or {})
@@ -8096,7 +8107,7 @@ class StreamAgent:
             return dict(status=status, tasks=self.tasks_done, heard=self.heard, calls=calls,
                         frames=self.frames_sent, total_tokens=self.tokens,
                         total_ms=round((time.perf_counter() - t0) * 1000, 1))
-        if self.root and goal and getattr(self.desk, "execute", False):
+        if self.root and goal and getattr(self.desk, "execute", False) and not hasattr(self, "_workspace"):
             _ans = getattr(self, "answer", "")
             if (os.environ.get("SLIP_END_CHECK", "0") != "0" and status != "done"
                     and not getattr(self, "_end_failed", False)):
@@ -8293,14 +8304,15 @@ async def _run_cli(args: argparse.Namespace) -> int:
             raise RuntimeError("Independent input requires SLIP_BACKGROUND=1")
         guard.pin(root)
     if args.sandbox:
-        guard = sandbox_guard(root, args.sandbox)
-        if guard():
-            print(guard(), flush=True)
+        check_sandbox = sandbox_guard(root, args.sandbox)
+        problem = check_sandbox()
+        if problem:
+            print(problem, flush=True)
             return 3
         send = desk.run
 
         def guarded_run(actions: Sequence[str]) -> dict[str, Any]:
-            problem = guard()
+            problem = check_sandbox()
             return {"error": problem} if problem else send(actions)
         desk.run = guarded_run  # type: ignore[method-assign]
 

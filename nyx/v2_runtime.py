@@ -157,8 +157,17 @@ class DisplayDesk:
             if crop and tuple(crop) != bounds:
                 raise BlockingIOError("Window moved; observe again")
             # Never expose an unrelated window that happens to cover this target.
-            im = capture(self.fence_root, "window")
-            pixels = np.asarray(im)[:, :, ::-1]
+            try:
+                im = capture(self.fence_root, "window")
+                pixels = np.asarray(im)[:, :, ::-1]
+                self.capture_error = None
+            except (OSError, ValueError) as exc:
+                # A GPU-only surface may refuse PrintWindow. Keep voice and notes usable
+                # without falling back to the desktop, or acting on the stale picture.
+                self.capture_error = str(exc)
+                pixels = np.zeros((180, 640, 3), dtype=np.uint8)
+                cv2.putText(pixels, "Window unavailable - input paused", (14, 90),
+                            cv2.FONT_HERSHEY_SIMPLEX, .8, (225, 225, 225), 1)
             if not transient:
                 self.window_pixels = pixels
                 self.last_pixels = None  # a window frame is not a display-sized change reference
@@ -692,6 +701,8 @@ class DisplayDesk:
             if independent():
                 try:
                     import win32gui
+                    if getattr(self, "capture_error", None):
+                        return {"error": self.capture_error}
                     guard.check(self._bg_root(), wait=True)
                     bounds = getattr(self, "locked_bounds", None)
                     if bounds and win32gui.GetWindowRect(self._bg_root()) != bounds:

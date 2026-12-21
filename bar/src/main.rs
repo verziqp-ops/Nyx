@@ -452,6 +452,9 @@ impl App {
             cmd.env("NYX_TARGET_PID", pid.to_string());
         }
         cmd.env("NYX_INPUT_MODE", &mode);
+        if std::env::var("NYX_DIAGNOSTICS").as_deref() != Ok("1") {
+            cmd.env("SLIP_RUNLOG", "0");
+        }
         if mode == "independent" {
             cmd.env("SLIP_BACKGROUND", "1").env("SLIP_BG_IGNORE_INPUT", "1");
         } else if mode == "shared" {
@@ -941,7 +944,9 @@ impl App {
             let mut new_reply = true;
             let mut answer = String::new();
             let log_path = root_dir.join("results").join("launcher.log");
-            let mut log_file = std::fs::OpenOptions::new().create(true).append(true).open(log_path).ok();
+            let mut log_file = if std::env::var("NYX_DIAGNOSTICS").as_deref() == Ok("1") {
+                std::fs::OpenOptions::new().create(true).append(true).open(log_path).ok()
+            } else { None };
             if let Some(ref mut f) = log_file {
                 let _ = writeln!(f, "\n=== [rust-hud] {:?}", goal);
             }

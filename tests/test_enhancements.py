@@ -203,9 +203,31 @@ class NativeWindowTests(unittest.TestCase):
         import win32con as con
         import bg_input
         self.gui = gui
+        import win32api
+        import uuid
+        self.messages = []
+
+        def receive(hwnd, msg, wp, lp):
+            if msg in (con.WM_LBUTTONDOWN, con.WM_CHAR):
+                self.messages.append((hwnd, msg, wp))
+                return 0
+            if msg in (0x0317, 0x0318):  # WM_PRINT / WM_PRINTCLIENT
+                gui.FillRect(wp, (0, 0, 140, 100), gui.GetStockObject(con.WHITE_BRUSH))
+                return 0
+            return gui.DefWindowProc(hwnd, msg, wp, lp)
+
+        wc = gui.WNDCLASS()
+        wc.hInstance = win32api.GetModuleHandle(None)
+        wc.lpszClassName = "NyxFixture" + uuid.uuid4().hex
+        wc.lpfnWndProc = receive
+        wc.hbrBackground = gui.GetStockObject(con.WHITE_BRUSH)
+        gui.RegisterClass(wc)
+        self.addCleanup(gui.UnregisterClass, wc.lpszClassName, wc.hInstance)
+
         def window(x):
-            h = gui.CreateWindowEx(con.WS_EX_NOACTIVATE, "STATIC", "Nyx input test",
-                                   con.WS_POPUP | con.WS_VISIBLE, x, 30, 140, 100, 0, 0, 0, None)
+            h = gui.CreateWindowEx(con.WS_EX_NOACTIVATE, wc.lpszClassName, "Nyx input test",
+                                   con.WS_POPUP | con.WS_VISIBLE, x, 30, 140, 100, 0, 0, wc.hInstance, None)
+            gui.UpdateWindow(h)
             self.addCleanup(gui.DestroyWindow, h)
             return h
         self.target, self.other = window(15), window(25)
@@ -218,16 +240,7 @@ class NativeWindowTests(unittest.TestCase):
 
     def test_post_to_covered_window_only(self):
         import win32con as con
-        messages = []
-        def receive(hwnd, msg, wp, lp):
-            if msg in (con.WM_LBUTTONDOWN, con.WM_CHAR):
-                messages.append((hwnd, msg, wp))
-                return 0
-            return self.gui.DefWindowProc(hwnd, msg, wp, lp)
-        # The message pump uses only our two temporary test windows.
-        for h in (self.target, self.other):
-            previous = self.gui.SetWindowLong(h, con.GWL_WNDPROC, receive)
-            self.addCleanup(self.gui.SetWindowLong, h, con.GWL_WNDPROC, previous)
+        messages = self.messages
         before = self.gui.GetForegroundWindow()
         self.bg.click(self.target, (50, 55))
         self.bg.type_text(self.target, "ї")
@@ -246,10 +259,23 @@ class NativeWindowTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.bg.press(self.target, [37])
 
+    def test_window_pinned_before_sandbox(self):
+        import v2_stream
+        args = types.SimpleNamespace(voice=False, display=None, execute=True, hwnd=str(self.target),
+                                     sandbox="fixture")
+        with patch.object(v2_stream, "guard", self.private), patch.object(v2_stream, "list_monitors",
+                return_value=[{"primary":True, "rect":(0,0,600,400)}]), patch.object(
+                    v2_stream, "sandbox_guard", return_value=lambda: "fixture stop"), patch.dict(
+                    sys.modules, {"slip":types.SimpleNamespace(gemini_key=Mock())}):
+            self.private.target = None
+            self.assertEqual(asyncio.run(v2_stream._run_cli(args)), 3)
+            self.assertEqual(self.private.target[0], self.target)
+
     def test_real_window_capture(self):
         with patch.object(tools, "guard", self.private):
             image = tools.capture(self.target, "window")
         self.assertEqual(image.size, (140, 100))
+        self.assertEqual(image.getpixel((10,10)), (255,255,255))
 
 
 class BoardWorkerTests(unittest.TestCase):

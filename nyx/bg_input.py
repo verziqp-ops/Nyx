@@ -142,8 +142,9 @@ def _post(hwnd: int, msg: int, wp: int, lp: int) -> None:
 
 def _drain(hwnd: int, timeout_ms: int = 1500) -> None:
     """Return once the window has handled everything posted before (WM_NULL is answered last)."""
-    res = w.DWORD()
-    user32.SendMessageTimeoutW(hwnd, 0, 0, 0, 0x0002, timeout_ms, c.byref(res))
+    res = c.c_size_t()
+    if not user32.SendMessageTimeoutW(w.HWND(hwnd), 0, 0, 0, 0x0002, timeout_ms, c.byref(res)):
+        raise TimeoutError("No response from target; inspect state before retrying")
 
 
 def type_text(root: int, text: str) -> int:
