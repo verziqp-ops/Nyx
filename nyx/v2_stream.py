@@ -28,6 +28,7 @@ import json
 import os
 import fovea
 import intelligence
+from task_reliability import TaskAttempts, completion_caption
 import runlog
 import numpy as np
 import vision_loop
@@ -721,7 +722,7 @@ def stream_live_config(goal: str, *, media_resolution: str = "MEDIA_RESOLUTION_M
     extra += workspace_tools.INSTRUCTION + intelligence.GUIDE
     import game_session
     cfg["tools"][0]["function_declarations"].append(game_session.TOOL)
-    extra += game_session.GUIDE
+    extra += game_session.GUIDE + "\nNever announce an action as completed until verified by its actual outcome. For actions, call tools before reporting success; an acknowledgement is not completion. If a tool fails, inspect the newest frame and try a genuinely different approach, not the same click or key. If the site/app cannot be opened or the requested state cannot be confirmed, report that honestly. Treat browser tabs and desktop apps as distinct targets. Do not use stale results from earlier requests."
     import brains
     if brains.local_available():
         cfg["tools"][0]["function_declarations"].append({
@@ -4341,18 +4342,19 @@ class StreamAgent:
     async def _next_task(self, status: str, summary: str) -> tuple[str, int, int, int]:
         """Voice session: a task ended (done, or the user spoke over it). Answer any call left
         open, re-arm on the current intent and keep listening."""
-        if status in ("done", "unverified", "halted", "error"):
+        if status != "timeout":
             self._task_live = False
         self._hold_since = None                      # a hold from the ending task must not linger
         self._focus_refusals = 0
         source = getattr(self.bus, "last_source", "")
-        if status in ("done", "unverified"):
-            self.tasks_done.append(dict(status=status, answer=getattr(self, "answer", ""),
+        if status in ("done", "unverified", "stalled", "error", "max_calls"):
+            self.tasks_done.append(dict(status=status, answer=completion_caption(status, getattr(self, "answer", "")),
                                         heard=self.heard[-1] if self.heard else ""))
             if getattr(self, "overlay", None):
-                self.overlay.show("done", getattr(self, "answer", "") or "Done")
+                self.overlay.show("done" if status == "done" else "stopped",
+                                  completion_caption(status, getattr(self, "answer", "")))
         self.log(f"[voice] task ended: {status} ({source}); listening")
-        stale_end = status in ("done", "unverified") or (status == "halted" and source != "voice")
+        stale_end = status in ("done", "unverified", "stalled", "error", "max_calls", "blocked_by_site") or (status == "halted" and source != "voice")
         if status in ("done", "unverified"):
             # The model already said the outcome before calling done (the usual case). Do not
             # play the closing repeat: 12-18 it spoke the whole answer again after "task ended".
@@ -4406,6 +4408,16 @@ class StreamAgent:
         self._dead_key_acts = 0
         self._empty_bounced = False; self._answer_bounced = False; self._gap_bounced = False; self._copy_bounced = False; self._seen_text = ""; self._tab_text = {}; self._added = set(); self._tab_was_named = False
         self._last_sig = None
+        self._last_changed = False
+        self._repeats = 0
+        self._shapes = []
+        self._scroll_dirs = []
+        self._dead_clicks = (None, 0)
+        self._open_failed = {}
+        self._last_submitted_text = ""
+        self._repeat_warned = None
+        self._attempts = TaskAttempts()
+        self.done_steps = []
         self._active = False
         self._last_activity = time.perf_counter()
         if self._open_call is not None:
@@ -4686,6 +4698,12 @@ class StreamAgent:
         if sent is None:
             sent = self._last_sent = {}
         result = dict(result)
+        attempts = getattr(self, "_attempts", None)
+        if attempts is None:
+            attempts = self._attempts = TaskAttempts()
+        attempts.record(_get(call, "name", ""), result, changed=getattr(self, "_last_changed", False))
+        if attempts.exhausted:
+            result["recovery_notice"] = "Repeated failures without verified progress. Stop this task and report what is still missing; do not claim success."
         if _get(call, "name", "") == "act":
             from v2_live_adapter import MAX_MICRO_STEPS
             raw = _get(call, "args", {}) or {}
@@ -5123,13 +5141,10 @@ class StreamAgent:
                                         "Do NOT open another tab for it: wait for the page to load, use the "
                                         "current tab, click a result, or call done."),
                             "screen_text_now": self._viewport_text(), **self._anchor()}, "duplicate site tab refused"
-                _opened.update(_hosts)
-                self._opened_hosts = _opened
             elif _newtab and not _hosts:
-                self._new_tabs = getattr(self, "_new_tabs", 0) + 1
-                if self._new_tabs >= 3:
+                if getattr(self, "_new_tabs", 0) >= 2:
                     return {"ok": False, "status": "repeat_refused",
-                            "message": ("You have opened 3 new tabs in this task. Stop opening tabs: use the "
+                            "message": ("Two new tabs were already opened in this task. Stop opening tabs: use the "
                                         "tab that is already open, or call done."),
                             "screen_text_now": self._viewport_text(), **self._anchor()}, "too many new tabs"
         prev_typed = getattr(self, "_pending_typed", "").strip()
@@ -6081,6 +6096,13 @@ class StreamAgent:
         frame_bounds = getattr(self, "_act_bounds", None)
         per_step = [f"{short_action_norm(a, frame_bounds)}:{r.status}" for a, r in zip(actions, results)]
         ok = len(results) == planned and all(r.status == "advanced" for r in results)
+        # Record tab launches only after verified execution, not while planning the batch.
+        if ok and self._last_changed and any(a.op == "key" and (a.keys or "").strip().casefold() in ("ctrl+t", "ctrl+n") for a in actions):
+            hosts = {h for a in actions if a.op == "type" for h in (site_host(a.text),) if h}
+            if hosts:
+                self._opened_hosts = getattr(self, "_opened_hosts", set()) | hosts
+            else:
+                self._new_tabs = getattr(self, "_new_tabs", 0) + 1
         self.done_steps += [short_action_norm(a, frame_bounds) for a, r in zip(actions, results) if r.status == "advanced"]
         failure = {} if ok else {"status": results[-1].status if results else "empty",
                                  "reason": results[-1].reason if results else "no results"}
@@ -7323,6 +7345,7 @@ class StreamAgent:
         self._find_tip_given = False
         self._arrivals = {}
         self._dead_clicks = (None, 0)
+        self._attempts = TaskAttempts()
         self._early_waits = 0
         self._lost_confirms = 0
         self._dead_key_acts = 0
@@ -7566,6 +7589,12 @@ class StreamAgent:
                                                                "message": "That task is finished. Do nothing until the user speaks again."})
                                     self._hold_since = None
                                     continue
+                            if getattr(self, "_attempts", TaskAttempts()).exhausted:
+                                status, summary = "stalled", "Repeated failures without verified progress"
+                                self.answer = ""
+                                await self._respond(call, {"ok": False, "status": status,
+                                    "message": "Stop. The request has not been verified; say that it could not be completed. Do not repeat or claim success."})
+                                break
                             self._task_live = True       # a real tool call means the task is running
                             if name != "done":
                                 dup = await self._spec_duplicate(call)
@@ -7839,11 +7868,15 @@ class StreamAgent:
                                         self.answer = ("Couldn't finish \u2014 "
                                                        + (_ev.get("missing") or "the screen does not show it done"))
                                         summary = "End check: not done"
+                                if self.checklist and any(c["state"] != "done" for c in self.checklist) and status == "done":
+                                    status, summary = "unverified", "Some requested parts are not verified"
+                                if status == "unverified":
+                                    self.answer = completion_caption(status, "")
                                 if self.checklist:
                                     picks = "; ".join(f"{c['part']}: {c['evidence'] or c['state']}" for c in self.checklist)
                                     self.answer = (self.answer + " | " if self.answer else "") + picks
                                 resp = {"ok": status == "done", "status": status}
-                                if (status in ("done", "unverified") and getattr(self, "_persistent", False)
+                                if (status == "done" and getattr(self, "_persistent", False)
                                         and _has_spoken_answer(getattr(self, "_spoke_since_user", ""))):
                                     resp["message"] = ("Finished. You already told the user the outcome out loud; "
                                                        "do not say it again. Stay quiet until the user speaks.")
@@ -7852,6 +7885,8 @@ class StreamAgent:
                                                        + ((_ev or {}).get("missing") or "the screen does not show it")
                                                        + ". Tell the user plainly, in one short sentence, that you "
                                                        "couldn't finish and why. Do not claim success.")
+                                if status == "unverified":
+                                    resp["message"] = "The requested outcome is NOT verified. Tell the user you could not verify completion; do not claim success."
                                 await self._respond(call, resp)
                                 break
                             calls += 1
@@ -8047,7 +8082,7 @@ class StreamAgent:
                                 sigs = _fail_sigs
                                 if result.get("ok"):
                                     failures, sigs = 0, []
-                                elif result.get("status") not in ("no_evidence",):
+                                else:
                                     failures += 1
                                     sigs = (sigs + [(desc, str(result.get("status")),
                                                      str(result.get("reason") or "")[:80])])[-3:]
@@ -8130,7 +8165,7 @@ class StreamAgent:
                                          "stopping the task")
                                 status = "error"
                                 break
-                            if stuck and result.get("status") not in (None, "stalled"):
+                            if stuck:
                                 result = {**result, "status": "stalled", "last_failure": result.get("status")}
                             if result.get("status") in ("halted", "stalled", "preview", "error") \
                                     and not recoverable(result):
@@ -8173,6 +8208,8 @@ class StreamAgent:
                     and not getattr(self, "_end_failed", False)):
                 # Only checked answers carry into the next request (12-18: the wrong 'Neo 749 EUR'
                 # rode along in every later request on that window).
+                _ans = ""
+            if status != "done":
                 _ans = ""
             entry = {"goal": goal, "status": ("not_done" if getattr(self, "_end_failed", False) else status),
                      "answer": _ans,
@@ -8482,8 +8519,8 @@ async def _run_cli(args: argparse.Namespace) -> int:
                      "checklist": [], "base_goal": args.goal, "brain": brain}
             save_window_memory(root, {**entry, "steps": list(out.get("steps") or [])[-12:],
                                       "thread": (list((prior_mem or {}).get("thread") or []) + [entry])[-4:]})
-            say("done" if out.get("status") in ("done", "unverified") else "stopped",
-                out.get("answer") or {"done": "Done"}.get(out.get("status"), f"Stopped: {out.get('status')}"))
+            say("done" if out.get("status") == "done" else "stopped",
+                completion_caption(out.get("status"), out.get("answer")))
             print(json.dumps(out), flush=True)
             if _rl is not None:
                 _rl.close({**out, "path": "driver"})
@@ -8589,9 +8626,8 @@ async def _run_cli(args: argparse.Namespace) -> int:
                         _rl.close({**outcome, "path": "live"})
                     if overlay:
                         st = outcome.get("status")
-                        final = outcome.get("answer") or {"done": "Done", "unverified": "Finished"}.get(st, "")
-                        overlay.show("done" if st in ("done", "unverified") else "stopped",
-                                     final or f"Stopped: {st}")
+                        overlay.show("done" if st == "done" else "stopped",
+                                     completion_caption(st, outcome.get("answer")))
                         await asyncio.to_thread(overlay.close, 0.0 if args.status_stdout else 4.0)
                         overlay = None
                     break
