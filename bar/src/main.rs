@@ -135,6 +135,8 @@ enum HudState {
 struct Shared {
     state: HudState,
     voice_on: bool,
+    demo: bool,
+    notes: bool,
     caption: String,
     caption_at: Instant,
     activity: String,          // what it is doing right now: the small pill under the orb
@@ -202,6 +204,9 @@ struct App {
     editing_key: Option<usize>,
     key_saved: [bool; 4],
     brain: String,                            // "" = Gemini Live, or a keyed brain from brains.json
+    input_mode: String,
+    screen_view: bool,
+    selection: Option<(HWND, u32, String)>,
     perms: String,                            // "" = Ask (3 s countdown), "Never", "Go ahead", "Bypass" (perms.py)
     devices: Arc<Mutex<(Vec<String>, Vec<String>)>>,
     target: Option<HWND>,
@@ -399,7 +404,7 @@ impl App {
 
     fn give_back_focus(&self) {
         self.allow_focus(false);
-        if film() {
+        if film() || unsafe { GetForegroundWindow() } != self.hwnd {
             return;
         }
         if let Some(t) = self.target {
@@ -442,6 +447,21 @@ impl App {
             _ => "desktop".to_string(),
         };
         let mut cmd = Command::new(self.python_exe());
+        let mode = self.input_mode.to_ascii_lowercase();
+        cmd.env("NYX_SCOPE", if self.selection.is_some() { "locked" } else { "desktop" });
+        cmd.env("NYX_VIEW", if self.screen_view { "display" } else { "window" });
+        if let Some((_, pid, _)) = &self.selection {
+            cmd.env("NYX_TARGET_PID", pid.to_string());
+        }
+        cmd.env("NYX_INPUT_MODE", &mode);
+        if std::env::var("NYX_DIAGNOSTICS").as_deref() != Ok("1") {
+            cmd.env("SLIP_RUNLOG", "0");
+        }
+        if mode == "independent" {
+            cmd.env("SLIP_BACKGROUND", "1").env("SLIP_BG_IGNORE_INPUT", "1");
+        } else if mode == "shared" {
+            cmd.env("SLIP_BACKGROUND", "0");
+        }
         cmd.current_dir(&self.root_dir)
             .arg(self.root_dir.join("nyx").join("v2_stream.py"))
             .arg("--execute")
@@ -468,6 +488,7 @@ impl App {
     }
 
     fn prewarm(&self, target: Option<HWND>) {
+        let target = self.selection.as_ref().map(|x| x.0).or(target);
         self.drop_warm();
         let mut cmd = self.build_cmd(target, false);
         cmd.arg("--goal-stdin");
@@ -751,6 +772,37 @@ impl App {
 
     /// Step a setting to the next (or previous) choice; "" in the list is the default.
     fn cycle_setting(&mut self, kind: u8, back: bool) {
+        // Session-only choices. Never persist an HWND or a whole-screen grant.
+        if (5..=7).contains(&kind) {
+            self.drop_warm();
+            match kind {
+                5 => {
+                    let modes = ["Independent", "Shared", "Original"];
+                    let i = modes.iter().position(|m| *m == self.input_mode.as_str()).unwrap_or(0);
+                    self.input_mode = modes[(i + if back { 2 } else { 1 }) % 3].to_string();
+                }
+                6 => unsafe {
+                    let mut choices = vec![None];
+                    let mut start = GetWindow(self.hwnd, GW_HWNDFIRST).unwrap_or(HWND(std::ptr::null_mut()));
+                    for _ in 0..128 {
+                        let Some(h) = pick_target(start, self.hwnd) else { break };
+                        let mut pid = 0u32;
+                        GetWindowThreadProcessId(h, Some(&mut pid));
+                        if pid != 0 {
+                            choices.push(Some((h, pid, window_text(h))));
+                        }
+                        start = GetWindow(h, GW_HWNDNEXT).unwrap_or(HWND(std::ptr::null_mut()));
+                    }
+                    let n = choices.len();
+                    let i = choices.iter().position(|item| item.as_ref().map(|v| v.0)
+                        == self.selection.as_ref().map(|v| v.0)).unwrap_or(0);
+                    self.selection = choices[(i + if back { n-1 } else { 1 }) % n].clone();
+                    self.screen_view = self.selection.is_none();
+                }
+                _ => self.screen_view = !self.screen_view,
+            }
+            return;
+        }
         if kind >= 10 {
             let idx = (kind - 10) as usize;
             if idx < KEY_SLOTS.len() {
@@ -846,6 +898,7 @@ impl App {
     }
 
     fn spawn_run(&self, goal: String, target: Option<HWND>, voice: bool) {
+        let target = self.selection.as_ref().map(|x| x.0).or(target);
         let shared = Arc::clone(&self.shared);
         let root_dir = self.root_dir.clone();
         let hwnd_raw = self.hwnd.0 as isize;
@@ -894,7 +947,9 @@ impl App {
             let mut new_reply = true;
             let mut answer = String::new();
             let log_path = root_dir.join("results").join("launcher.log");
-            let mut log_file = std::fs::OpenOptions::new().create(true).append(true).open(log_path).ok();
+            let mut log_file = if std::env::var("NYX_DIAGNOSTICS").as_deref() == Ok("1") {
+                std::fs::OpenOptions::new().create(true).append(true).open(log_path).ok()
+            } else { None };
             if let Some(ref mut f) = log_file {
                 let _ = writeln!(f, "\n=== [rust-hud] {:?}", goal);
             }
@@ -904,6 +959,16 @@ impl App {
                 for line in reader.lines().map_while(Result::ok) {
                     if let Some(ref mut f) = log_file {
                         let _ = writeln!(f, "{line}");
+                    }
+                    if let Some(flag) = line.strip_prefix("@@demo ") {
+                        shared.lock().unwrap().demo = flag.trim() == "true";
+                        post();
+                        continue;
+                    }
+                    if let Some(flag) = line.strip_prefix("@@notes ") {
+                        shared.lock().unwrap().notes = flag.trim() == "true";
+                        post();
+                        continue;
                     }
                     if let Some(rest) = line.strip_prefix("@@status ") {
                         if let Ok(v) = serde_json::from_str::<serde_json::Value>(rest) {
@@ -983,6 +1048,8 @@ impl App {
                     let _ = ch.wait();
                 }
                 sh.voice_on = false;
+                sh.demo = false;
+                sh.notes = false;
                 if sh.state != HudState::Stopped {
                     // Finished: straight back to the prompt ("Ask Nyx…"), no green "Done"
                     // (12-18). The answer, if any, stays below it as the card.
@@ -1046,10 +1113,10 @@ impl App {
             self.last_back = Instant::now();
         }
 
-        let (state, voice_on, caption, caption_at, activity, transcript, transcript_at, is_card) = {
+        let (state, voice_on, caption, caption_at, activity, transcript, transcript_at, is_card, notes, demo) = {
             let sh = self.shared.lock().unwrap();
             (sh.state, sh.voice_on, sh.caption.clone(), sh.caption_at, sh.activity.clone(),
-             sh.transcript.clone(), sh.transcript_at, sh.card)
+             sh.transcript.clone(), sh.transcript_at, sh.card, sh.notes, sh.demo)
         };
         let act_word = action_word(&activity);
 
@@ -1159,6 +1226,10 @@ impl App {
                 (1u8, "Speaker", if sp.is_empty() { "Windows default".into() } else { sp.clone() }, false),
                 (2u8, "Voice", if vo.is_empty() { "Default voice".into() } else { vo.clone() }, false),
                 (3u8, "Brain", if brain_now.is_empty() { "Gemini Live".into() } else { brain_now.clone() }, false),
+                (5u8, "Input", self.input_mode.clone(), false),
+                (6u8, "Target", self.selection.as_ref().map(|v| v.2.chars().take(42).collect::<String>())
+                    .unwrap_or_else(|| "Whole display".to_string()), false),
+                (7u8, "Vision", if self.screen_view { "Whole display".into() } else { "Target window".into() }, false),
                 (4u8, "Permissions", if perms_now.is_empty() { "Ask".into() } else { perms_now.clone() }, false),
             ];
             for (ki, (label, _, _)) in KEY_SLOTS.iter().enumerate() {
@@ -1281,8 +1352,8 @@ impl App {
         let cap_bottom = self.cap_rect.y + self.cap_rect.h;
 
         // What it is doing: a small pill under the orb ("Clicking…").
-        let act_label = act_word.filter(|_| state == HudState::Working)
-            .map(|w| format!("{w}\u{2026}"));
+        let act_label = if demo { Some("● Demo".to_string()) } else if notes { Some("● Ideas".to_string()) } else { act_word.filter(|_| state == HudState::Working)
+            .map(|w| format!("{w}\u{2026}")) };
         let work_label: String = act_label.clone().unwrap_or_else(|| "Working\u{2026}".to_string());
         let voice_label: String = act_label.clone().unwrap_or_else(|| "Listening · talk any time".to_string());
 
@@ -1567,7 +1638,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_MOUSEWHEEL => {
             if app.settings.is_some() {
                 let delta = ((wparam.0 >> 16) & 0xFFFF) as i16;
-                let max_scroll = (5 + KEY_SLOTS.len()).saturating_sub(5);
+                let max_scroll = (8 + KEY_SLOTS.len()).saturating_sub(5);
                 if delta < 0 {
                     app.settings_scroll = (app.settings_scroll + 1).min(max_scroll);
                 } else if delta > 0 {
@@ -1828,6 +1899,11 @@ fn main() -> windows::core::Result<()> {
             editing_key: None,
             key_saved: [false; 4],
             brain: String::new(),
+            input_mode: match std::env::var("NYX_INPUT_MODE").as_deref() {
+                Ok("original") => "Original", Ok("shared") => "Shared", _ => "Independent",
+            }.to_string(),
+            screen_view: true,
+            selection: None,
             perms: String::new(),
             settings_rows: Vec::new(),
             devices: Arc::new(Mutex::new((Vec::new(), Vec::new()))),
@@ -1851,6 +1927,8 @@ fn main() -> windows::core::Result<()> {
                 voice_on: false,
                 caption: String::new(),
                 caption_at: Instant::now(),
+                demo: false,
+                notes: false,
                 activity: String::new(),
                 transcript: String::new(),
                 transcript_at: Instant::now(),

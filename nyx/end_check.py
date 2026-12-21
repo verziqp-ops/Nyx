@@ -1,4 +1,4 @@
-"""End check (SLIP_END_CHECK, default OFF temporarily; set SLIP_END_CHECK=1 to enable): before a run counts as done, a separate, short Gemini
+"""End check (SLIP_END_CHECK, default ON for nonempty goals; set SLIP_END_CHECK=0 to disable the general check): before a run counts as done, a separate, short Gemini
 Live session (Live only, no other model) looks at the final screen and judges whether the
 request is really done. It is a fresh session, so it does not share the acting model's
 belief that it finished (12-18: Monkeytype, "another song" and the wallpaper all ended
@@ -31,8 +31,7 @@ Look at the screenshot (the real screen now). Is the request actually done?
   missing or wrong on screen, a value is not saved, text went into the wrong place, the thing
   playing/open is not what was asked, or the answer contradicts the screen.
 - Earlier parts often happened on screens that are gone now (another tab, another app, a menu
-  that closed): when the steps show they were done and nothing on screen contradicts them, they
-  count as done. Never ask for proof that is simply out of view.
+  that closed): count them only if steps give credible evidence of completion, not merely an attempted click.\n  Never accept an agent claim alone. If the requested result cannot be verified from the screen or\n  reliable recorded evidence, answer no and say it is unverified.
 - If the user asked to skip or dismiss something (an ad, a track, a dialog) and the steps show
   the Skip/Next/Close control was clicked and the screen now shows the video/content playing or
   the control gone, that is done: do not require the control to still be visible.
@@ -41,10 +40,10 @@ Answer with exactly "yes" if it is done, or "no, " followed by what is not done 
 
 
 def enabled(goal: str = "") -> bool:
-    """On for every task with SLIP_END_CHECK=1. Off by default, except for goals with a target
+    """On for every task with SLIP_END_CHECK=1. On by default for nonempty goals, with a separate override for goals with a target
     the screen can prove (SLIP_END_CHECK_TARGETS, default on): live 12-19, 2048 'until a tile
     of 64' was called done after 13 blind key presses with no 64 on the board."""
-    if os.environ.get("SLIP_END_CHECK", "0") != "0":
+    if os.environ.get("SLIP_END_CHECK", "1") != "0" and bool(goal.strip()):
         return True
     return bool(goal) and os.environ.get("SLIP_END_CHECK_TARGETS", "1") != "0" and has_target(goal)
 

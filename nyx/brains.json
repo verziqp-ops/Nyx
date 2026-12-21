@@ -123,5 +123,10 @@
         "json"
       ]
     }
+  },
+  "local": {
+    "engine": "runtime/llama-mtmd-cli.exe",
+    "model": "models/Qwen3VL-4B-Instruct-Q4_K_M.gguf",
+    "vision": "models/mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf"
   }
 }

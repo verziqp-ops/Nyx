@@ -16,6 +16,8 @@ Classic Win32 apps take posted keys at the control that has focus in their threa
 """
 from __future__ import annotations
 
+from input_guard import guard, independent
+
 import ctypes as c
 import os
 import threading
@@ -134,18 +136,22 @@ def _post(hwnd: int, msg: int, wp: int, lp: int) -> None:
     if not hwnd or not on_fence(hwnd):
         # 12-18: input must never reach the user's own windows (their terminal was closed).
         raise PermissionError("background input refused: that window is not on Nyx's display")
+    guard.check(hwnd, release=msg in (WM_KEYUP, WM_SYSKEYUP, WM_LBUTTONUP, WM_RBUTTONUP))
     win32gui.PostMessage(hwnd, msg, wp, lp & 0xFFFFFFFF if lp >= 0 else lp)
 
 
 def _drain(hwnd: int, timeout_ms: int = 1500) -> None:
     """Return once the window has handled everything posted before (WM_NULL is answered last)."""
-    res = w.DWORD()
-    user32.SendMessageTimeoutW(hwnd, 0, 0, 0, 0x0002, timeout_ms, c.byref(res))
+    res = c.c_size_t()
+    if not user32.SendMessageTimeoutW(w.HWND(hwnd), 0, 0, 0, 0x0002, timeout_ms, c.byref(res)):
+        raise TimeoutError("No response from target; inspect state before retrying")
 
 
 def type_text(root: int, text: str) -> int:
-    _trace("type", text=text[:200])
+    _trace("type", length=len(text))
     """Characters as WM_CHAR to the key target; line breaks as real Enter presses."""
+    if independent() and any(ch in text for ch in "\r\n"):
+        raise PermissionError("Multiline text needs a verified draft field; no implicit Enter")
     target = key_target(root)
     n = 0
     prev_cr = False
@@ -174,13 +180,17 @@ def press(root: int, vks: Sequence[int]) -> None:
     target = key_target(root)
     mods = [v for v in vks if v in MODS or v in (0x5B,)]
     keys = [v for v in vks if v not in mods]
+    if independent() and mods:
+        raise PermissionError("Modified keys require shared input; use a direct control instead")
     alt = 0x12 in mods
     if not mods:
         for v in keys:
             _post(target, WM_KEYDOWN, v, _key_lparam(v))
-            if v in (0x0D, 0x09, 0x1B, 0x08) and len(keys) == 1:
-                _post(target, WM_CHAR, v, _key_lparam(v))      # web editors act on keydown, dialogs on char
-            _post(target, WM_KEYUP, v, _key_lparam(v, up=True))
+            try:
+                if v in (0x0D, 0x09, 0x1B, 0x08) and len(keys) == 1:
+                    _post(target, WM_CHAR, v, _key_lparam(v))
+            finally:
+                _post(target, WM_KEYUP, v, _key_lparam(v, up=True))
         _drain(target)
         return
     import win32api
@@ -261,6 +271,11 @@ def popup_at(root: int, point: tuple[int, int]) -> int | None:
 def mouse_target(root: int, point: tuple[int, int]) -> int:
     """The window that should get posted mouse input at a screen point inside root."""
     import win32gui
+    if independent():
+        guard.check(root)
+        l, t, r, b = win32gui.GetWindowRect(root)
+        if not (l <= point[0] < r and t <= point[1] < b):
+            raise PermissionError("Point outside locked window")
     pop = popup_at(root, point)
     if pop:
         return pop
@@ -270,6 +285,20 @@ def mouse_target(root: int, point: tuple[int, int]) -> int:
             l, t, r, b = win32gui.GetWindowRect(rw)
             if l <= point[0] < r and t <= point[1] < b:
                 return rw
+    if independent():
+        # Walk the target's own child hierarchy even if another window is over it.
+        current = root
+        for _ in range(24):
+            local = win32gui.ScreenToClient(current, point)
+            finder = user32.ChildWindowFromPointEx
+            finder.argtypes = (w.HWND, w.POINT, w.UINT)
+            finder.restype = w.HWND
+            child = finder(current, w.POINT(*local), 7)
+            if not child or child == current:
+                break
+            guard.check(child)
+            current = child
+        return current
     try:
         h = win32gui.WindowFromPoint(point)
         if h and (win32gui.GetAncestor(h, 2) == root or h == root):
@@ -315,10 +344,14 @@ def drag(root: int, path: Sequence[tuple[int, int]], *, step_s: float = 0.008) -
     h = mouse_target(root, path[0])
     _post(h, WM_MOUSEMOVE, 0, _xy(h, path[0]))
     _post(h, WM_LBUTTONDOWN, MK_LBUTTON, _xy(h, path[0]))
-    for pt in path[1:]:
-        _post(h, WM_MOUSEMOVE, MK_LBUTTON, _xy(h, pt))
-        time.sleep(step_s)
-    _post(h, WM_LBUTTONUP, 0, _xy(h, path[-1]))
+    last = path[0]
+    try:
+        for pt in path[1:]:
+            _post(h, WM_MOUSEMOVE, MK_LBUTTON, _xy(h, pt))
+            last = pt
+            time.sleep(step_s)
+    finally:
+        _post(h, WM_LBUTTONUP, 0, _xy(h, last))
     _drain(h)
 
 

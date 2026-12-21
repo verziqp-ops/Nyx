@@ -23,6 +23,8 @@ process must be per-monitor DPI aware (desktop.py sets this) for rects to line u
 """
 from __future__ import annotations
 
+from input_guard import guard, independent
+
 import ctypes as c
 import sys
 import threading
@@ -292,6 +294,8 @@ class SceneBus:
 
     def feed_override(self, source: str = "input", ts: int | None = None, *, detail: str = "") -> None:
         """Physical mouse/keyboard input: the user takes over."""
+        if source == "stop":
+            guard.stop.set()
         ts = self.clock() if ts is None else ts
         with self._lock:
             self._intent += 1
@@ -563,6 +567,15 @@ class HookThread:
             info = c.cast(lparam, c.POINTER(MSLLHOOKSTRUCT)).contents
             if not info.flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED) and not own_pen_event(info.dwExtraInfo):
                 pt = (info.pt.x, info.pt.y)
+                if wparam in (513,516):
+                    from intelligence import physical_click
+                    physical_click(pt,wparam)
+                if independent() and wparam != WM_MOUSEMOVE:
+                    import win32gui
+                    h = win32gui.WindowFromPoint(pt)
+                    button = {513: 1, 514: 1, 516: 2, 517: 2, 519: 4, 520: 4}.get(wparam, 0)
+                    guard.physical(win32gui.GetAncestor(h, 2) if h else None, button,
+                                   wparam in (513, 516, 519))
                 import bg_input
                 if bg_input.enabled() and os.environ.get("SLIP_BG_IGNORE_INPUT", "1") != "0":
                     # Background mode: the user's own mouse is never a takeover (12-18: runs on the
@@ -595,6 +608,9 @@ class HookThread:
         if code >= 0:
             info = c.cast(lparam, c.POINTER(KBDLLHOOKSTRUCT)).contents
             physical = not info.flags & (LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED)
+            if physical and independent():
+                import win32gui
+                guard.physical(win32gui.GetForegroundWindow(), info.vkCode, wparam in (256, 260))
             if physical and is_takeover("key", wparam) and info.vkCode == 0x1B:
                 # Skydive: Escape twice within a second stops the agent from anywhere.
                 now = time.monotonic()
