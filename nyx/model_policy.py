@@ -83,3 +83,16 @@ async def generate_hydrogen(client, *, contents, config):
     result = await client.models.generate_content(model=HYDROGEN, contents=contents, config=config)
     audit.record("completed")
     return result
+
+
+def local_asset(root, relative, *, required=True):
+    """An offline helper may only use the fixed E: subtree, including junction targets."""
+    from pathlib import PureWindowsPath
+    part = PureWindowsPath(relative)
+    if (part.drive or part.root or ".." in part.parts or ":" in str(part)
+            or not part.parts or os.name != "nt"):
+        raise PermissionError("Local inference requires relative assets on Windows E:")
+    resolved = root.joinpath(*part.parts).resolve(strict=required)
+    if resolved.drive.upper() != "E:" or not resolved.is_relative_to(root):
+        raise PermissionError("Local files must remain in E:/Nyx/AI")
+    return resolved
