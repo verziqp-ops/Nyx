@@ -194,3 +194,83 @@ class LocalTests(unittest.TestCase):
             self.assertEqual(brains.local_advice("goal", b"image", [], lambda:False), "review")
             self.assertEqual(list((Path(d)/"temp").iterdir()), [])
             self.assertEqual(proc.call_args.kwargs["env"]["HF_HUB_OFFLINE"], "1")
+
+
+@unittest.skipUnless(sys.platform == "win32", "Requires Win32")
+class NativeWindowTests(unittest.TestCase):
+    def setUp(self):
+        import win32gui as gui
+        import win32con as con
+        import bg_input
+        self.gui = gui
+        def window(x):
+            h = gui.CreateWindowEx(con.WS_EX_NOACTIVATE, "STATIC", "Nyx input test",
+                                   con.WS_POPUP | con.WS_VISIBLE, x, 30, 140, 100, 0, 0, 0, None)
+            self.addCleanup(gui.DestroyWindow, h)
+            return h
+        self.target, self.other = window(15), window(25)
+        self.private = Guard()
+        self.private.pin(self.target)
+        self.enterContext(patch.dict(os.environ, {"NYX_INPUT_MODE":"independent", "SLIP_BACKGROUND":"1"}))
+        self.enterContext(patch.object(bg_input, "guard", self.private))
+        self.enterContext(patch.object(bg_input, "FENCE", None))
+        self.bg = bg_input
+
+    def test_post_to_covered_window_only(self):
+        import win32con as con
+        messages = []
+        def receive(hwnd, msg, wp, lp):
+            if msg in (con.WM_LBUTTONDOWN, con.WM_CHAR):
+                messages.append((hwnd, msg, wp))
+                return 0
+            return self.gui.DefWindowProc(hwnd, msg, wp, lp)
+        # The message pump uses only our two temporary test windows.
+        for h in (self.target, self.other):
+            previous = self.gui.SetWindowLong(h, con.GWL_WNDPROC, receive)
+            self.addCleanup(self.gui.SetWindowLong, h, con.GWL_WNDPROC, previous)
+        before = self.gui.GetForegroundWindow()
+        self.bg.click(self.target, (50, 55))
+        self.bg.type_text(self.target, "ї")
+        self.gui.PumpWaitingMessages()
+        self.assertIn((self.target, con.WM_CHAR, ord("ї")), messages)
+        self.assertTrue(any(msg == con.WM_LBUTTONDOWN for _,msg,_ in messages))
+        self.assertTrue(all(h == self.target for h,_,_ in messages))
+        self.assertEqual(before, self.gui.GetForegroundWindow())
+
+    def test_refuse_wrong_window_and_implicit_enter(self):
+        with self.assertRaises(PermissionError):
+            self.bg.click(self.other, (50, 55))
+        with self.assertRaises(PermissionError):
+            self.bg.type_text(self.target, "message\n")
+        self.private.stop.set()
+        with self.assertRaises(PermissionError):
+            self.bg.press(self.target, [37])
+
+    def test_real_window_capture(self):
+        with patch.object(tools, "guard", self.private):
+            image = tools.capture(self.target, "window")
+        self.assertEqual(image.size, (140, 100))
+
+
+class BoardWorkerTests(unittest.TestCase):
+    def test_verified_xo_win_and_no_second_click(self):
+        from game_session import Worker
+        def draw(rows):
+            im = Image.new("RGB", (120, 120))
+            paint = ImageDraw.Draw(im)
+            for y,row in enumerate(rows):
+                for x,v in enumerate(row):
+                    paint.rectangle((40*x,40*y,40*x+39,40*y+39), fill={"X":"white","O":"red",".":"black"}[v])
+            return im
+        rows = ["XX.", "OO.", "..."]
+        worker = Worker(1, {"box":[0,0,1000,1000], "grid":rows, "game":"xo"})
+        gui, bg = Mock(), Mock()
+        gui.GetWindowRect.return_value = (20, 20, 140, 140)
+        first, last = draw(rows), draw(["XXX","OO.","..."])
+        with patch.dict(sys.modules, {"win32gui":gui, "bg_input":bg}), patch("game_session.guard", Guard()), \
+                patch.dict(os.environ, {"NYX_INPUT_MODE":"original"}), \
+                patch("game_session.capture", side_effect=[first, first, last, last]):
+            worker.run()
+        self.assertEqual(worker.moves, 1, worker.status)
+        self.assertEqual(worker.status, "finished")
+        bg.click.assert_called_once_with(1, (120,40), button="left")

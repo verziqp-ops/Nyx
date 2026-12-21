@@ -7539,7 +7539,7 @@ class StreamAgent:
                                 self._last_activity = time.perf_counter()
                                 continue
                             if busy and (name in ("act", "open_app", "find", "paste_diagram")
-                                         or name == "workspace" and (_get(call, "args", {}) or {}).get("op") in ("selection", "draft")):
+                                         or name == "workspace" and (_get(call, "args", {}) or {}).get("op") in ("selection", "draft", "insert_image")):
                                 await self._respond(call, {"ok": False, "reason": "Stop board worker before other input"})
                                 continue
                             if busy and name == "done" and not persistent:

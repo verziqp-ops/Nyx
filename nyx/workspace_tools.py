@@ -9,7 +9,7 @@ import uuid
 from input_guard import guard, independent
 from idea_book import Book, clean, home
 
-OPS = "start stop projects add replace remove list read export capture copy_image open_image selection copy_text draft".split()
+OPS = "start stop projects add replace remove list read export capture copy_image insert_image open_image selection copy_text draft".split()
 TOOL = {"name": "workspace", "description": "Private notes, document drafts and real screenshots. Only at the user's request.",
         "parameters": {"type": "OBJECT", "required": ["op"], "properties": {
             "op": {"type": "STRING", "enum": OPS},
@@ -27,7 +27,8 @@ For a prompt, spec, plan, bug list or document first list, then compose text fro
 Include goal, requirements, open conflicts, implementation constraints and acceptance tests as relevant;
 do not invent user choices. export(project,revision,text,format=md or txt). read(file) only with permission.
 capture scope window, screen or region (rect = absolute left,top,right,bottom); copy_image/open_image use last capture.
-selection gets selected text; copy_text(text) overwrites clipboard only if explicitly requested.
+After an explicit copy_image, insert_image(field) pastes that same screenshot only into an empty
+named native RichEdit. Do not send messages. selection gets selected text; copy_text(text) overwrites clipboard only if explicitly requested.
 draft(field=exact accessible name,text) writes to an EMPTY focused editor without sending.
 If user wants a draft never press Enter, submit, or use a workaround. Sending requires a later user request.
 """
@@ -96,8 +97,36 @@ def clipboard(data, image=False):
             raise BlockingIOError("Clipboard changed")
         cb.EmptyClipboard()
         cb.SetClipboardData(cb.CF_DIB if image else cb.CF_UNICODETEXT, data)
+        return seq()
     finally:
         cb.CloseClipboard()
+
+
+def paste_image(root, field, expected):
+    import ctypes
+    import win32gui as gui
+    import win32clipboard as cb
+    import bg_input
+    guard.check(root, wait=True)
+    el = bg_input.focused_in(root)
+    if not el or el.CurrentIsPassword or el.CurrentIsOffscreen or el.CurrentName != clean(field, 200):
+        raise PermissionError("Wrong image target")
+    hwnd = el.CurrentNativeWindowHandle
+    if not hwnd or gui.GetAncestor(hwnd, 2) != root or not gui.GetClassName(hwnd).lower().startswith("richedit"):
+        raise PermissionError("A native RichEdit control is required")
+    def send(msg, param=0):
+        result = ctypes.c_size_t()
+        if not ctypes.windll.user32.SendMessageTimeoutW(ctypes.c_void_p(hwnd), msg, param, 0,
+                                                        2, 800, ctypes.byref(result)):
+            raise TimeoutError("Editor unresponsive; inspect before retrying")
+        return result.value
+    if send(14) or not send(0x0432, cb.CF_DIB):  # WM_GETTEXTLENGTH, EM_CANPASTE
+        raise PermissionError("Need an empty image-capable editor")
+    guard.check(hwnd)
+    if not expected or ctypes.windll.user32.GetClipboardSequenceNumber() != expected:
+        raise BlockingIOError("Screenshot clipboard changed")
+    send(0x0302)  # WM_PASTE to this control only
+    return {"sent": False, "verified": bool(send(14)), "message": "Inspect embedded image before sending"}
 
 
 def editor(root, op, a):
@@ -128,6 +157,7 @@ class Workspace:
     def __init__(self):
         self.book = None
         self.image = None
+        self.image_sequence = None
 
     def execute(self, root, op, a):
         if guard.stop.is_set():
@@ -143,8 +173,11 @@ class Workspace:
             folder.mkdir(parents=True, exist_ok=True)
             path = folder / ("Nyx-" + uuid.uuid4().hex[:12] + ".png")
             im.save(path)
+            self.image_sequence = None
             self.image = path
             return {"file": path.name}
+        if op == "insert_image":
+            return paste_image(root, a.get("field"), self.image_sequence)
         if op in ("copy_image", "open_image"):
             if not self.image or self.image.is_symlink():
                 raise ValueError("No screenshot in this session")
@@ -155,7 +188,7 @@ class Workspace:
             else:
                 from PIL import Image
                 with Image.open(self.image) as im:
-                    clipboard(im, True)
+                    self.image_sequence = clipboard(im, True)
             return {"file": self.image.name}
         if self.book is None:
             self.book = Book()

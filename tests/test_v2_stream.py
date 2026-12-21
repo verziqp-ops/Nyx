@@ -833,7 +833,9 @@ class LenientStepTests(unittest.TestCase):
         out = expand_click_text((ActionSpec(op="key", keys="enter", text="asus_rtx_5070ti"),))
         self.assertEqual([(a.op, a.text, a.keys) for a in out], [("type", "asus_rtx_5070ti", ""), ("key", "", "enter")])
 
-    def test_snap_to_small_control_only_when_near(self):
+    @patch("v2_agent._hits_interactive", return_value=False)
+    def test_snap_to_small_control_only_when_near(self, hit):
+        # Geometry must not depend on what happens to be at (108, 90) on the CI desktop.
         from types import SimpleNamespace as N
         from v2_agent import snap_to_control
         box = N(control_type="50002", enabled=True, label="NVIDIA", bounds=(100, 100, 116, 116), center=(108, 108))
@@ -841,6 +843,14 @@ class LenientStepTests(unittest.TestCase):
         self.assertEqual(snap_to_control((108, 300), [box]), (108, 300))      # far away: unchanged
         canvas = N(control_type="50033", enabled=True, label="Drawing canvas", bounds=(0, 0, 999, 999), center=(500, 500))
         self.assertEqual(snap_to_control((108, 90), [canvas, box]), (108, 90))  # drawing: never snapped
+
+
+    @patch("v2_agent._hits_interactive", return_value=True)
+    def test_never_snap_off_an_unlisted_interactive_control(self, hit):
+        from types import SimpleNamespace as N
+        from v2_agent import snap_to_control
+        box = N(control_type="50002", enabled=True, label="NVIDIA", bounds=(100, 100, 116, 116), center=(108, 108))
+        self.assertEqual(snap_to_control((108, 90), [box]), (108, 90))
 
 
 class HoldLookTests(unittest.TestCase):

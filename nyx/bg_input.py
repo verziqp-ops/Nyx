@@ -149,6 +149,8 @@ def _drain(hwnd: int, timeout_ms: int = 1500) -> None:
 def type_text(root: int, text: str) -> int:
     _trace("type", length=len(text))
     """Characters as WM_CHAR to the key target; line breaks as real Enter presses."""
+    if independent() and any(ch in text for ch in "\r\n"):
+        raise PermissionError("Multiline text needs a verified draft field; no implicit Enter")
     target = key_target(root)
     n = 0
     prev_cr = False
@@ -282,6 +284,20 @@ def mouse_target(root: int, point: tuple[int, int]) -> int:
             l, t, r, b = win32gui.GetWindowRect(rw)
             if l <= point[0] < r and t <= point[1] < b:
                 return rw
+    if independent():
+        # Walk the target's own child hierarchy even if another window is over it.
+        current = root
+        for _ in range(24):
+            local = win32gui.ScreenToClient(current, point)
+            finder = user32.ChildWindowFromPointEx
+            finder.argtypes = (w.HWND, w.POINT, w.UINT)
+            finder.restype = w.HWND
+            child = finder(current, w.POINT(*local), 7)
+            if not child or child == current:
+                break
+            guard.check(child)
+            current = child
+        return current
     try:
         h = win32gui.WindowFromPoint(point)
         if h and (win32gui.GetAncestor(h, 2) == root or h == root):
