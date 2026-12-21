@@ -7345,6 +7345,7 @@ class StreamAgent:
         _fail_sigs: list = []        # patient stall rule (SLIP_STALL_PATIENT)
         stuck = False
         self.goal = goal
+        self.answer = ""
         self.checklist = []
         self._done_rejections = 0
         self._title_bounced = False
@@ -7450,7 +7451,7 @@ class StreamAgent:
         self._plan_note = None
         self._planner_checks = 0
         self._end_verdict, self._end_failed = None, False
-        if goal and getattr(self.desk, "execute", False):
+        if goal and isinstance(self.desk, DisplayDesk) and getattr(self.desk, "execute", False):
             try:
                 import end_check as _ecw
                 _ecw.prewarm(goal)             # the end check's session connects while the task runs
@@ -7818,7 +7819,7 @@ class StreamAgent:
                                     self._last_activity = time.perf_counter()
                                     continue
                                 import end_check as _ec
-                                _live_check = (not getattr(self, "_planner", None) and (_ec.enabled(str(self.goal or goal or "")) or _ec.enabled(self._ask_text()) or self._blind_app())
+                                _live_check = (isinstance(self.desk, DisplayDesk) and not getattr(self, "_planner", None) and (_ec.enabled(str(self.goal or goal or "")) or _ec.enabled(self._ask_text()) or self._blind_app())
                                                and getattr(self.desk, "execute", False) and bool(self.goal or goal)
                                                and verdict_status == "unverified")
                                 if ((getattr(self, "_planner", None) or _live_check) and self._planner_checks < 2
