@@ -27,6 +27,7 @@ import io
 import json
 import os
 import fovea
+import intelligence
 import runlog
 import numpy as np
 import vision_loop
@@ -716,7 +717,8 @@ def stream_live_config(goal: str, *, media_resolution: str = "MEDIA_RESOLUTION_M
     extra = ("\n" + fovea.INSTRUCTION) if fovea.enabled() else ""
     import workspace_tools
     cfg["tools"][0]["function_declarations"].append(workspace_tools.TOOL)
-    extra += workspace_tools.INSTRUCTION
+    cfg["tools"][0]["function_declarations"].append(intelligence.TOOL)
+    extra += workspace_tools.INSTRUCTION + intelligence.GUIDE
     import game_session
     cfg["tools"][0]["function_declarations"].append(game_session.TOOL)
     extra += game_session.GUIDE
@@ -2559,6 +2561,8 @@ class StreamAgent:
 
     @goal.setter
     def goal(self, value: str) -> None:
+        if self.__dict__.get("_goal") != value:
+            self._lesson = self._failed_method = None
         if value and value != self.__dict__.get("_goal") and os.environ.get("SLIP_START_ANCHOR", "1") != "0":
             # What the window showed when this request was made. 12-18 similar-song: the model
             # played a match, then read "what's playing" as its own pick and went back.
@@ -3389,6 +3393,8 @@ class StreamAgent:
         kind, keys = cmd
         self.log(f"[instant] {said!r} -> {kind} {keys or ''}".rstrip())
         if kind == "stop":
+            if intelligence.demo.root:
+                intelligence.demo.end()
             if speaker is not None:
                 speaker.flush()
             if getattr(self, "_board", None):
@@ -3396,7 +3402,7 @@ class StreamAgent:
             self.bus.halt("voice")
             return
         try:
-            if not independent() and keys and getattr(self.desk, "execute", False):
+            if not intelligence.demo.root and not independent() and keys and getattr(self.desk, "execute", False):
                 if getattr(self.desk, "background", False):
                     from v2_runtime import _combo_vks
                     import bg_input                    # never real keys into the user's window
@@ -3548,7 +3554,7 @@ class StreamAgent:
                     if done.get("did") and (et is None or et.done()):
                         self._spec_cancel = asyncio.ensure_future(self._undo_spec(done))
                     self._early_for = None
-                if (not independent() and not self._busy and getattr(self, "_open_call", None) is None
+                if (not intelligence.demo.root and not independent() and not self._busy and getattr(self, "_open_call", None) is None
                         and getattr(self.desk, "execute", False)
                         and not (done is not None and done.get("cancelled"))):
                     # Tier A (Skydive-style): start the safe, reversible parts of the request
@@ -7535,6 +7541,14 @@ class StreamAgent:
                                     continue
                                 if name not in ("wait", "watch", "progress"):
                                     self._spec_done = None
+                            if name == "context":
+                                result = await intelligence.dispatch(self, _get(call, "args", {}) or {})
+                                await self._respond(call, result)
+                                self._last_activity = time.perf_counter()
+                                continue
+                            if intelligence.demo.root and name not in ("wait","watch","progress","done"):
+                                await self._respond(call, {"ok":False, "reason":"Observation only during demo"})
+                                continue
                             worker = getattr(self, "_board", None)
                             busy = worker and worker.thread.is_alive()
                             if name in ("board", "local_review"):
@@ -8060,6 +8074,7 @@ class StreamAgent:
                             self.log(f"[call {calls}] {(time.perf_counter() - started) * 1000:.0f}ms | "
                                      f"{desc} | {result.get('status') or result.get('steps')}"
                                      f"{' | ' + str(result.get('reason')) if result.get('reason') else ''}")
+                            intelligence.outcome(self, result, desc)
                             await self._respond(call, result)
                             self._last_call = (_get(call, "id", None), desc)
                             self._last_activity = time.perf_counter()
@@ -8091,6 +8106,8 @@ class StreamAgent:
             status = "timeout"
         finally:
             stop.set()
+            if intelligence.demo.root:
+                intelligence.demo.end()
             if hasattr(self.desk, "finish_run_focus"):
                 self.desk.finish_run_focus()
             if getattr(self, "_board", None):

@@ -135,6 +135,7 @@ enum HudState {
 struct Shared {
     state: HudState,
     voice_on: bool,
+    demo: bool,
     notes: bool,
     caption: String,
     caption_at: Instant,
@@ -957,6 +958,11 @@ impl App {
                     if let Some(ref mut f) = log_file {
                         let _ = writeln!(f, "{line}");
                     }
+                    if let Some(flag) = line.strip_prefix("@@demo ") {
+                        shared.lock().unwrap().demo = flag.trim() == "true";
+                        post();
+                        continue;
+                    }
                     if let Some(flag) = line.strip_prefix("@@notes ") {
                         shared.lock().unwrap().notes = flag.trim() == "true";
                         post();
@@ -1040,6 +1046,7 @@ impl App {
                     let _ = ch.wait();
                 }
                 sh.voice_on = false;
+                sh.demo = false;
                 sh.notes = false;
                 if sh.state != HudState::Stopped {
                     // Finished: straight back to the prompt ("Ask Nyx…"), no green "Done"
@@ -1104,10 +1111,10 @@ impl App {
             self.last_back = Instant::now();
         }
 
-        let (state, voice_on, caption, caption_at, activity, transcript, transcript_at, is_card, notes) = {
+        let (state, voice_on, caption, caption_at, activity, transcript, transcript_at, is_card, notes, demo) = {
             let sh = self.shared.lock().unwrap();
             (sh.state, sh.voice_on, sh.caption.clone(), sh.caption_at, sh.activity.clone(),
-             sh.transcript.clone(), sh.transcript_at, sh.card, sh.notes)
+             sh.transcript.clone(), sh.transcript_at, sh.card, sh.notes, sh.demo)
         };
         let act_word = action_word(&activity);
 
@@ -1343,7 +1350,7 @@ impl App {
         let cap_bottom = self.cap_rect.y + self.cap_rect.h;
 
         // What it is doing: a small pill under the orb ("Clicking…").
-        let act_label = if notes { Some("● Ideas".to_string()) } else { act_word.filter(|_| state == HudState::Working)
+        let act_label = if demo { Some("● Demo".to_string()) } else if notes { Some("● Ideas".to_string()) } else { act_word.filter(|_| state == HudState::Working)
             .map(|w| format!("{w}\u{2026}")) };
         let work_label: String = act_label.clone().unwrap_or_else(|| "Working\u{2026}".to_string());
         let voice_label: String = act_label.clone().unwrap_or_else(|| "Listening · talk any time".to_string());
@@ -1918,6 +1925,7 @@ fn main() -> windows::core::Result<()> {
                 voice_on: false,
                 caption: String::new(),
                 caption_at: Instant::now(),
+                demo: false,
                 notes: false,
                 activity: String::new(),
                 transcript: String::new(),

@@ -567,6 +567,9 @@ class HookThread:
             info = c.cast(lparam, c.POINTER(MSLLHOOKSTRUCT)).contents
             if not info.flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED) and not own_pen_event(info.dwExtraInfo):
                 pt = (info.pt.x, info.pt.y)
+                if wparam in (513,516):
+                    from intelligence import physical_click
+                    physical_click(pt,wparam)
                 if independent() and wparam != WM_MOUSEMOVE:
                     import win32gui
                     h = win32gui.WindowFromPoint(pt)
