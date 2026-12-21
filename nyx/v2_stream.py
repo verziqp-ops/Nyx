@@ -15,6 +15,8 @@ Uses the same step builder
 """
 from __future__ import annotations
 
+from input_guard import guard, independent
+
 from pathlib import Path
 import argparse
 import asyncio
@@ -2595,6 +2597,8 @@ class StreamAgent:
         keyboard all follow it."""
         import os
         import win32gui
+        if independent():
+            return {"ok": False, "status": "refused", "reason": "Window locked. Select another target explicitly."}
         if not self.allow_launch:
             return {"ok": False, "status": "refused", "message": "Launching apps is off for this run."}
         key = (name or "").strip().casefold()
@@ -2735,6 +2739,8 @@ class StreamAgent:
 
     async def _retarget(self, new: int, app: str, how: str) -> dict[str, Any]:
         import win32gui
+        if independent() and new != self.root:
+            return {"ok": False, "status": "refused", "reason": "Window locked"}
         if os.environ.get("SLIP_OPEN_GRACE", "1") != "0":
             self._grace_until = max(getattr(self, "_grace_until", 0.0), time.perf_counter() + 2.0)
         # keep the work on this run's display
@@ -3363,7 +3369,7 @@ class StreamAgent:
             self.bus.halt("voice")
             return
         try:
-            if keys and getattr(self.desk, "execute", False):
+            if not independent() and keys and getattr(self.desk, "execute", False):
                 if getattr(self.desk, "background", False):
                     from v2_runtime import _combo_vks
                     import bg_input                    # never real keys into the user's window
@@ -3373,6 +3379,8 @@ class StreamAgent:
                     send_keys(keys)
         except Exception as exc:
             self.log(f"[instant] failed: {exc}")
+            return
+        if independent():
             return
         self._instant_done = (keys, time.monotonic())
         try:
@@ -3513,7 +3521,7 @@ class StreamAgent:
                     if done.get("did") and (et is None or et.done()):
                         self._spec_cancel = asyncio.ensure_future(self._undo_spec(done))
                     self._early_for = None
-                if (not self._busy and getattr(self, "_open_call", None) is None
+                if (not independent() and not self._busy and getattr(self, "_open_call", None) is None
                         and getattr(self.desk, "execute", False)
                         and not (done is not None and done.get("cancelled"))):
                     # Tier A (Skydive-style): start the safe, reversible parts of the request
@@ -3879,6 +3887,8 @@ class StreamAgent:
         return found[0][1]
 
     async def _switch_root_fast(self, win: int) -> None:
+        if independent():
+            raise PermissionError("Window locked")
         try:
             import win32gui
             if win32gui.IsIconic(win):
@@ -6976,6 +6986,8 @@ class StreamAgent:
         """True once the user has taken over. Just after a handoff (a human check the user
         did), their mouse and keys are part of the handoff, not a takeover: re-arm instead.
         Live: the run halted on the mouse move right after the user ticked "I am human"."""
+        if independent() and guard.stop.is_set():
+            return True
         now_intent = self.bus.stamp().intent_id
         if now_intent == self._intent:
             return False
@@ -7906,7 +7918,7 @@ class StreamAgent:
                             _reason = str(result.get("reason") or "")
                             _gone = self._target_gone()
                             if _gone:
-                                repl = await asyncio.to_thread(self._find_replacement_window)
+                                repl = None if independent() else await asyncio.to_thread(self._find_replacement_window)
                                 if repl:
                                     try:
                                         self.log("[window] target window closed; following the app's new window")
@@ -8164,6 +8176,10 @@ async def _run_cli(args: argparse.Namespace) -> int:
     import win32gui
     print(f"target window: {win32gui.GetWindowText(root)!r} ({root}) | mode: stream", flush=True)
     desk.fence_root = root
+    if independent():
+        if not desk.background:
+            raise RuntimeError("Independent input requires SLIP_BACKGROUND=1")
+        guard.pin(root)
     if args.sandbox:
         guard = sandbox_guard(root, args.sandbox)
         if guard():

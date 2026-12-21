@@ -399,7 +399,7 @@ impl App {
 
     fn give_back_focus(&self) {
         self.allow_focus(false);
-        if film() {
+        if film() || unsafe { GetForegroundWindow() } != self.hwnd {
             return;
         }
         if let Some(t) = self.target {
@@ -442,6 +442,13 @@ impl App {
             _ => "desktop".to_string(),
         };
         let mut cmd = Command::new(self.python_exe());
+        let mode = std::env::var("NYX_INPUT_MODE").unwrap_or_else(|_| "independent".into());
+        cmd.env("NYX_INPUT_MODE", &mode);
+        if mode == "independent" {
+            cmd.env("SLIP_BACKGROUND", "1").env("SLIP_BG_IGNORE_INPUT", "1");
+        } else if mode == "shared" {
+            cmd.env("SLIP_BACKGROUND", "0");
+        }
         cmd.current_dir(&self.root_dir)
             .arg(self.root_dir.join("nyx").join("v2_stream.py"))
             .arg("--execute")

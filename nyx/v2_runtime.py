@@ -21,6 +21,8 @@ Offline-testable: the desk and Live session are duck-typed; no network here.
 """
 from __future__ import annotations
 
+from input_guard import guard, independent
+
 import asyncio
 import os
 import re
@@ -484,7 +486,7 @@ class DisplayDesk:
         else:
             child = ptr.fake_child
         route_op = {"clickpx": "click", "movepx": "movepx", "doublepx": "double", "rightpx": "right"}[op]
-        if op == "clickpx" and _is_winui(child) and os.environ.get("SLIP_WINUI_TAP", "1") != "0":
+        if not independent() and op == "clickpx" and _is_winui(child) and os.environ.get("SLIP_WINUI_TAP", "1") != "0":
             # WinUI/XAML windows (Settings, Store apps) ignore posted mouse messages: a list
             # item without Invoke "clicked" fine and nothing happened (live 12-17, dark-mode:
             # Item:Colors x5). Invoke when the control has it, otherwise a touch tap.
@@ -512,7 +514,7 @@ class DisplayDesk:
         if getattr(self, "background", False):
             import bg_input
             bgroot = self._bg_root()
-            if bgroot and bg_input.is_chromium(bgroot):
+            if bgroot and (independent() or bg_input.is_chromium(bgroot)):
                 # Chrome in the background: post straight to its page surface, picked by its
                 # rectangle. WindowFromPoint falls through Chrome's click-through surface to the
                 # desktop while Chrome is busy (12-18), which sent clicks nowhere.
@@ -647,6 +649,12 @@ class DisplayDesk:
 
     def run(self, actions: Sequence[str]) -> dict[str, Any]:
         if getattr(self, "background", False) and self.execute:
+            if independent():
+                try:
+                    guard.check(self._bg_root(), wait=True)
+                    return self._run_actions(actions)
+                except (PermissionError, BlockingIOError) as exc:
+                    return {"error": str(exc)}
             # Backstop: if anything brought the target forward anyway (an app activating itself
             # on a click), hand the foreground straight back to what the user had.
             user = ctypes.windll.user32
@@ -1303,6 +1311,8 @@ def return_foreground(hwnd: int) -> bool:
 
 
 def _force_foreground(hwnd: int) -> bool:
+    if independent():
+        return False
     """SetForegroundWindow, joined to the current foreground thread's input first.
 
     A background process is normally refused (live: F2 for rename never reached Explorer);

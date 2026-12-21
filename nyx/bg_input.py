@@ -16,6 +16,8 @@ Classic Win32 apps take posted keys at the control that has focus in their threa
 """
 from __future__ import annotations
 
+from input_guard import guard, independent
+
 import ctypes as c
 import os
 import threading
@@ -134,6 +136,7 @@ def _post(hwnd: int, msg: int, wp: int, lp: int) -> None:
     if not hwnd or not on_fence(hwnd):
         # 12-18: input must never reach the user's own windows (their terminal was closed).
         raise PermissionError("background input refused: that window is not on Nyx's display")
+    guard.check(hwnd, release=msg in (WM_KEYUP, WM_SYSKEYUP, WM_LBUTTONUP, WM_RBUTTONUP))
     win32gui.PostMessage(hwnd, msg, wp, lp & 0xFFFFFFFF if lp >= 0 else lp)
 
 
@@ -174,6 +177,8 @@ def press(root: int, vks: Sequence[int]) -> None:
     target = key_target(root)
     mods = [v for v in vks if v in MODS or v in (0x5B,)]
     keys = [v for v in vks if v not in mods]
+    if independent() and mods:
+        raise PermissionError("Modified keys require shared input; use a direct control instead")
     alt = 0x12 in mods
     if not mods:
         for v in keys:
@@ -261,6 +266,11 @@ def popup_at(root: int, point: tuple[int, int]) -> int | None:
 def mouse_target(root: int, point: tuple[int, int]) -> int:
     """The window that should get posted mouse input at a screen point inside root."""
     import win32gui
+    if independent():
+        guard.check(root)
+        l, t, r, b = win32gui.GetWindowRect(root)
+        if not (l <= point[0] < r and t <= point[1] < b):
+            raise PermissionError("Point outside locked window")
     pop = popup_at(root, point)
     if pop:
         return pop
