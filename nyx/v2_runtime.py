@@ -727,6 +727,8 @@ class DisplayDesk:
             parts = action.split()
             win_chord = (len(parts) > 1 and parts[0] == "key" and os.environ.get("SLIP_WIN_KEYS", "1") != "0"
                          and parts[1].lower().split("+")[0] in ("win", "lwin", "windows", "super", "meta"))
+            if win_chord and independent():
+                return {"error": "Global shell shortcuts require shared mode"}
             if parts and parts[0] in ("type", "key") and not win_chord:
                 # Windows-key shortcuts (win+i Settings, win+r Run, win+d desktop) go to the shell,
                 # not the focused window (12-18 HDR: win+i refused because focus sat on a
@@ -1112,6 +1114,8 @@ def _drag_events(x1: int, y1: int, x2: int, y2: int, steps: int = 6) -> list[tup
 
 
 def _send_input(events: Sequence[tuple[int, ...]]) -> int:
+    if independent():
+        raise PermissionError("Global input disabled by window lock")
     import ctypes
 
     class MOUSEINPUT(ctypes.Structure):
@@ -1130,6 +1134,8 @@ def _send_input(events: Sequence[tuple[int, ...]]) -> int:
 
 
 def _send_unicode_text(text: str) -> int:
+    if independent():
+        raise PermissionError("Global input disabled by window lock")
     import ctypes
 
     class KEYBDINPUT(ctypes.Structure):
@@ -1296,6 +1302,8 @@ def return_foreground(hwnd: int) -> bool:
     user = ctypes.windll.user32
     if not hwnd or not user.IsWindow(hwnd):
         return False
+    if independent():
+        return False
     if user.SetForegroundWindow(hwnd) and user.GetForegroundWindow() == hwnd:
         return True
     current = user.GetForegroundWindow()
@@ -1311,14 +1319,14 @@ def return_foreground(hwnd: int) -> bool:
 
 
 def _force_foreground(hwnd: int) -> bool:
-    if independent():
-        return False
     """SetForegroundWindow, joined to the current foreground thread's input first.
 
     A background process is normally refused (live: F2 for rename never reached Explorer);
     sharing the foreground thread's input state for the call is the documented way through.
     """
     user = ctypes.windll.user32
+    if independent():
+        return False
     if user.SetForegroundWindow(hwnd) and user.GetForegroundWindow() == hwnd:
         return True
     current = user.GetForegroundWindow()
@@ -1422,6 +1430,8 @@ def delete_key_safe(hwnd: int | None = None) -> bool:
 
 
 def _send_vk_state(vk: int, *, down: bool) -> int:
+    if independent():
+        raise PermissionError("Global input disabled by window lock")
     import ctypes
 
     class KEYBDINPUT(ctypes.Structure):
@@ -1435,6 +1445,8 @@ def _send_vk_state(vk: int, *, down: bool) -> int:
 
 
 def _send_vk(vk: int, *, extended: bool = False) -> int:
+    if independent():
+        raise PermissionError("Global input disabled by window lock")
     import ctypes
 
     class KEYBDINPUT(ctypes.Structure):
@@ -1475,6 +1487,8 @@ def _combo_vks(combo: str) -> list[int]:
 
 
 def _send_vk_text(text: str) -> int:
+    if independent():
+        raise PermissionError("Global input disabled by window lock")
     """Type text as real key presses on the user's keyboard layout (VkKeyScanW), for apps that
     ignore Unicode (VK_PACKET) input. Returns 0 (sends nothing) if any character has no key."""
     import ctypes
@@ -1511,6 +1525,8 @@ def _send_vk_text(text: str) -> int:
 
 
 def _send_key_combo(combo: str) -> int:
+    if independent():
+        raise PermissionError("Global input disabled by window lock")
     import ctypes
     from desktop import KEYS
     KEYS = {**KEYS, **{f"f{n}": 0x6F + n for n in range(1, 13)}}   # F1-F12 (F2 = rename)

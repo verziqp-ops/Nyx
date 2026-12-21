@@ -2147,6 +2147,8 @@ _EXTENDED = {0x26, 0x28, 0x25, 0x27, 0x22, 0x21, 0x24, 0x23, 0xB3, 0xAD}
 
 def send_keys(combo: str) -> None:
     """Press a key combo on the foreground window (real SendInput, like a keyboard)."""
+    if independent():
+        raise PermissionError("Global keys disabled in independent mode")
     import ctypes
     user32 = ctypes.windll.user32
     vks = [_VK[k] for k in combo.split("+")]
@@ -5011,6 +5013,8 @@ class StreamAgent:
                 return handed, "human check"
         import win32gui
         if self.root and self.desk.execute and win32gui.IsWindow(self.root) and win32gui.IsIconic(self.root):
+            if independent():
+                return {"ok": False, "status": "refused", "reason": "Locked window minimized"}, "minimized"
             win32gui.ShowWindow(self.root, 9)               # the model minimized its own window
             await self._settle(long=True)
             await self.send_frame()

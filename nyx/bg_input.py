@@ -183,9 +183,11 @@ def press(root: int, vks: Sequence[int]) -> None:
     if not mods:
         for v in keys:
             _post(target, WM_KEYDOWN, v, _key_lparam(v))
-            if v in (0x0D, 0x09, 0x1B, 0x08) and len(keys) == 1:
-                _post(target, WM_CHAR, v, _key_lparam(v))      # web editors act on keydown, dialogs on char
-            _post(target, WM_KEYUP, v, _key_lparam(v, up=True))
+            try:
+                if v in (0x0D, 0x09, 0x1B, 0x08) and len(keys) == 1:
+                    _post(target, WM_CHAR, v, _key_lparam(v))
+            finally:
+                _post(target, WM_KEYUP, v, _key_lparam(v, up=True))
         _drain(target)
         return
     import win32api
@@ -325,10 +327,14 @@ def drag(root: int, path: Sequence[tuple[int, int]], *, step_s: float = 0.008) -
     h = mouse_target(root, path[0])
     _post(h, WM_MOUSEMOVE, 0, _xy(h, path[0]))
     _post(h, WM_LBUTTONDOWN, MK_LBUTTON, _xy(h, path[0]))
-    for pt in path[1:]:
-        _post(h, WM_MOUSEMOVE, MK_LBUTTON, _xy(h, pt))
-        time.sleep(step_s)
-    _post(h, WM_LBUTTONUP, 0, _xy(h, path[-1]))
+    last = path[0]
+    try:
+        for pt in path[1:]:
+            _post(h, WM_MOUSEMOVE, MK_LBUTTON, _xy(h, pt))
+            last = pt
+            time.sleep(step_s)
+    finally:
+        _post(h, WM_LBUTTONUP, 0, _xy(h, last))
     _drain(h)
 
 
