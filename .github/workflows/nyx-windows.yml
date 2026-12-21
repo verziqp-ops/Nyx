@@ -1,0 +1,60 @@
+name: Nyx Windows verification
+on:
+  push:
+    branches: [feature/nyx-enhancements]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: nyx-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: |
+          python -m pip install uv
+          if ($LASTEXITCODE) { exit 1 }
+          uv pip install --system -r requirements.txt
+      - name: Check Python and enhanced tools
+        run: |
+          python -m compileall -q nyx
+          if ($LASTEXITCODE) { exit 1 }
+          python -m unittest discover -s tests -p test_enhancements.py -v
+      - name: Original Nyx regression suite
+        working-directory: tests
+        run: python -m unittest test_voice test_v2_live_adapter test_v2_stream test_v2_executor test_v2_agent test_v2_runtime
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install build tools
+        run: |
+          python -m pip install uv
+          if ($LASTEXITCODE) { exit 1 }
+          if (!(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --version=6.4.3 -y --no-progress
+          }
+      - name: Build Rust bar and installer on ephemeral runner
+        run: |
+          ./installer/build.ps1
+          if (!(Test-Path bar/target/release/nyx.exe)) { throw "Missing executable" }
+          if (!(Test-Path dist/Nyx-*-x64-setup.exe)) { throw "Missing installer" }
+      # No artifact upload, release or signing step pending upstream permission.
