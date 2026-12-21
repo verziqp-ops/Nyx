@@ -714,6 +714,11 @@ def stream_live_config(goal: str, *, media_resolution: str = "MEDIA_RESOLUTION_M
     if diagram_paste.enabled():
         cfg["tools"][0]["function_declarations"].append(diagram_paste.TOOL)
     extra = ("\n" + fovea.INSTRUCTION) if fovea.enabled() else ""
+    import workspace_tools
+    cfg["tools"][0]["function_declarations"].append(workspace_tools.TOOL)
+    extra += workspace_tools.INSTRUCTION
+    if independent():
+        extra += "\nWindow locked. Do not launch or switch apps, steal focus or use global input. Report unsupported actions."
     if os.environ.get("SLIP_DATE", "1") != "0":
         # 12-17 resume-apply: "2020 - present" became 0-1, 2-3 or 4-6 years; the model did not
         # know what year it is.
@@ -7741,6 +7746,15 @@ class StreamAgent:
                                 self.log(f"[call {calls}] progress {str(args)[:120]} | {result.get('status')} | {result.get('checklist')}")
                                 await self._respond(call, result)
                                 self._last_activity = time.perf_counter()
+                                continue
+                            if name == "workspace":
+                                from workspace_tools import dispatch
+                                result = await dispatch(self, _get(call, "args", {}) or {})
+                                await self._respond(call, result)
+                                self._last_activity = time.perf_counter()
+                                continue
+                            if name == "paste_diagram" and independent():
+                                await self._respond(call, {"ok": False, "reason": "Clipboard shortcut unavailable in independent mode"})
                                 continue
                             if name == "paste_diagram":
                                 args = _get(call, "args", None) or {}

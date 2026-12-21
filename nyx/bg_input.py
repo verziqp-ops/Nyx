@@ -147,7 +147,7 @@ def _drain(hwnd: int, timeout_ms: int = 1500) -> None:
 
 
 def type_text(root: int, text: str) -> int:
-    _trace("type", text=text[:200])
+    _trace("type", length=len(text))
     """Characters as WM_CHAR to the key target; line breaks as real Enter presses."""
     target = key_target(root)
     n = 0

@@ -135,6 +135,7 @@ enum HudState {
 struct Shared {
     state: HudState,
     voice_on: bool,
+    notes: bool,
     caption: String,
     caption_at: Instant,
     activity: String,          // what it is doing right now: the small pill under the orb
@@ -912,6 +913,11 @@ impl App {
                     if let Some(ref mut f) = log_file {
                         let _ = writeln!(f, "{line}");
                     }
+                    if let Some(flag) = line.strip_prefix("@@notes ") {
+                        shared.lock().unwrap().notes = flag.trim() == "true";
+                        post();
+                        continue;
+                    }
                     if let Some(rest) = line.strip_prefix("@@status ") {
                         if let Ok(v) = serde_json::from_str::<serde_json::Value>(rest) {
                             if let Some(cap) = v.get("caption").and_then(|x| x.as_str()) {
@@ -990,6 +996,7 @@ impl App {
                     let _ = ch.wait();
                 }
                 sh.voice_on = false;
+                sh.notes = false;
                 if sh.state != HudState::Stopped {
                     // Finished: straight back to the prompt ("Ask Nyx…"), no green "Done"
                     // (12-18). The answer, if any, stays below it as the card.
@@ -1053,10 +1060,10 @@ impl App {
             self.last_back = Instant::now();
         }
 
-        let (state, voice_on, caption, caption_at, activity, transcript, transcript_at, is_card) = {
+        let (state, voice_on, caption, caption_at, activity, transcript, transcript_at, is_card, notes) = {
             let sh = self.shared.lock().unwrap();
             (sh.state, sh.voice_on, sh.caption.clone(), sh.caption_at, sh.activity.clone(),
-             sh.transcript.clone(), sh.transcript_at, sh.card)
+             sh.transcript.clone(), sh.transcript_at, sh.card, sh.notes)
         };
         let act_word = action_word(&activity);
 
@@ -1288,8 +1295,8 @@ impl App {
         let cap_bottom = self.cap_rect.y + self.cap_rect.h;
 
         // What it is doing: a small pill under the orb ("Clicking…").
-        let act_label = act_word.filter(|_| state == HudState::Working)
-            .map(|w| format!("{w}\u{2026}"));
+        let act_label = if notes { Some("● Ideas".to_string()) } else { act_word.filter(|_| state == HudState::Working)
+            .map(|w| format!("{w}\u{2026}")) };
         let work_label: String = act_label.clone().unwrap_or_else(|| "Working\u{2026}".to_string());
         let voice_label: String = act_label.clone().unwrap_or_else(|| "Listening · talk any time".to_string());
 
@@ -1858,6 +1865,7 @@ fn main() -> windows::core::Result<()> {
                 voice_on: false,
                 caption: String::new(),
                 caption_at: Instant::now(),
+                notes: false,
                 activity: String::new(),
                 transcript: String::new(),
                 transcript_at: Instant::now(),
