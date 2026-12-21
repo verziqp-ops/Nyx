@@ -76,12 +76,9 @@ is excluded. Existing Live audio and video processing continues. Reuse requires 
 screen. Pointer offsets use the selected window and refuse positions outside it.
 Documentation searches send a short approved query to Microsoft Learn and return source snippets.
 
-## Encrypted Actions archive
+## Personal Windows installer
 
-Set NYX_ZIP_PASSWORD in GitHub repository Actions secrets to a unique random password of at least
-24 characters. Keep a separate copy in a password manager. Only trusted branch builds of
-feature/nyx-enhancements in the fork can upload. Pull request jobs never receive this password.
-Without the secret, CI validates encryption using a disposable password and deletes the test ZIP.
-The artifact is public ciphertext with a one-day retention period. Extract the outer Actions ZIP
-and open Nyx-private.zip using an AES-compatible tool such as 7-Zip. Never share the password or
-redistribute the installer. Upstream has not granted binary distribution permission.
+Trusted feature branch builds use NYX_ZIP_PASSWORD or OKTOFUN to encrypt the installer payload.
+Use a random password of at least 24 characters. Without a secret nothing is uploaded.
+Extract the GitHub Actions ZIP once and run the setup EXE. Enter the password in the installer.
+Artifacts expire after one day. Do not redistribute the installer.

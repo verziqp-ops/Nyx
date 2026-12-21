@@ -7,6 +7,13 @@
 #endif
 
 [Setup]
+#ifdef PrivateSetup
+#if GetEnv("ZIP_KEY") == ""
+#error Missing installer password
+#endif
+Password={#GetEnv("ZIP_KEY")}
+Encryption=yes
+#endif
 AppId={{B3E1C7A4-5D2F-4E8B-9A61-7C0F2D4E9B13}
 AppName=Nyx
 AppVersion={#AppVersion}
