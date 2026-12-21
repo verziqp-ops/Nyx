@@ -5,6 +5,7 @@ import time
 import numpy as np
 
 import game_logic as logic
+from game_knowledge import agent_guide
 from input_guard import guard, independent
 from workspace_tools import capture
 
@@ -22,8 +23,19 @@ box=[left,top,right,bottom] in 0..1000 relative to target window including frame
 grid is rows as strings: xo X O . ; snake H head B body F food . empty; mines ? hidden F flag 0..8 open;
 2048 rows of space-separated integers, 0 empty; chess white below, ranks as piece letters or . and exact fen.
 If uncertain ask. Use status after recalibration requests. Never treat a probabilistic move as guaranteed.
-For unknown games reason from observations and verify each action. Stop on user cancellation.
-"""
+Use these local rules to understand the task before taking action. For the five supported
+games use board(start) after observing the actual board and confirming permitted solo play.
+For other games use the normal agent and legal moves; the local board tool does not support them.
+If a worker stops for an unknown tile, changed grid, new window or uncertain calibration,
+observe the current target again and label a fresh grid before restarting the worker.
+Do not repeat a stale start or send clicks while a worker is active. A fully hidden Minesweeper
+board contains no constraints: first verify the variant's first-click safety, otherwise ask
+before guessing. When a later guess is unavoidable, report uncertainty and ask before acting;
+do not call a risk estimate a guarantee. If there is no known legal move, inspect the game
+state rather than assuming the game is finished. For unknown games consult in-game rules
+or trustworthy documentation, distinguish variants, and verify each action.
+Stop on user cancellation.
+""" + "\nBuilt-in game knowledge:\n" + agent_guide()
 
 
 def parse(game, rows):
@@ -178,6 +190,8 @@ class Worker:
                     previous = nxt
                 else:
                     raise ValueError("Change not verified; recalibrate instead of replaying")
+                if game == "mines" and not logic.verify_mines_transition(grid, nxt, actions[0]):
+                    raise ValueError("Unexpected Minesweeper transition; observe and recalibrate")
                 self.moves += 1
                 if game == "chess":
                     self.status = "Observe opponent and supply fresh FEN"

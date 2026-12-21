@@ -131,6 +131,33 @@ def mines(grid, limit=15):
             if unknown:
                 rules.append((unknown, left))
                 frontier.update(unknown)
+    # A subset clue can prove cells safe or mined even when neither
+    # original clue is decisive and the component is too large to enumerate.
+    known = {}
+    for u, n in rules:
+        key = frozenset(u)
+        if key in known and known[key] != n:
+            raise ValueError("Contradictory constraints")
+        known[key] = n
+    originals = list(known.items())
+    # Clue neighborhoods have at most eight cells; look up strict subsets
+    # instead of comparing every pair of clues on a large board.
+    for cells, n in originals:
+        ordered = tuple(cells)
+        for mask in range(1, (1 << len(ordered)) - 1):
+            sub = frozenset(p for i, p in enumerate(ordered) if mask & (1 << i))
+            if sub not in known:
+                continue
+            rest = cells - sub
+            remaining = n - known[sub]
+            if not 0 <= remaining <= len(rest):
+                raise ValueError("Contradictory subset constraints")
+            if rest in known and known[rest] != remaining:
+                raise ValueError("Contradictory subset constraints")
+            # Keep memory bounded; direct deductions are always retained.
+            if len(known) < 4096 or remaining in (0, len(rest)):
+                known[rest] = remaining
+    rules = [(set(u), n) for u, n in known.items()]
     safe = set().union(*(u for u, n in rules if n == 0))
     flags = set().union(*(u for u, n in rules if n == len(u)))
     if safe & flags:
@@ -164,6 +191,32 @@ def mines(grid, limit=15):
         return None
     p = min(risks, key=risks.get)
     return ("flag" if risks[p] == 1 else "click", p, risks[p])
+
+
+def verify_mines_transition(before, after, action):
+    """A reveal/flag must change the intended square, not just any pixel."""
+    if len(before) != len(after) or any(len(a) != len(b) for a, b in zip(before, after)):
+        return False
+    kind, (r, c) = action
+    if before[r][c] != "?":
+        return False
+    if kind == "flag" and after[r][c] != "F":
+        return False
+    if kind == "click" and after[r][c] not in "012345678":
+        return False
+    if kind not in ("click", "flag"):
+        return False
+    for i, row in enumerate(before):
+        for j, old in enumerate(row):
+            new = after[i][j]
+            if old != "?" and old != new:
+                return False
+            if (i, j) != (r, c) and old == "?":
+                if kind == "flag" and new != "?":
+                    return False
+                if kind == "click" and new not in "?012345678":
+                    return False
+    return True
 
 
 def stockfish(fen, exe=None, stopped=lambda: False):
