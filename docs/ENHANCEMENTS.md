@@ -8,8 +8,9 @@ No weights, inference tools or chess executables are bundled.
 
 Open `/settings` and scroll to Input, Target and Vision. Choices apply to the next run and reset when the bar exits.
 Select an existing document window before returning to a game. The bar keeps the selection in memory.
-The default Independent mode pins one process, thread and window. A changed handle, moved window, ambiguous
-field or unsupported shortcut may refuse an action. Whole display changes what the model sees, not the input lock.
+Whole display is the default target and view. Live can see the entire selected monitor, including notifications.
+Use Target to pin a specific window and limit vision to it. Independent input stays fenced to the current destination.
+The open_app and target_window tools update the fence and request a fresh observation before acting.
 Shared permits foreground interaction. Original uses the upstream foreground/background environment.
 F12, double Escape and the Stop button remain available. Do not use automation on games that disallow it.
 

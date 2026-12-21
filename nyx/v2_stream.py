@@ -15,7 +15,7 @@ Uses the same step builder
 """
 from __future__ import annotations
 
-from input_guard import guard, independent
+from input_guard import guard, independent, desktop_scope, locked
 
 from pathlib import Path
 import argparse
@@ -728,7 +728,15 @@ def stream_live_config(goal: str, *, media_resolution: str = "MEDIA_RESOLUTION_M
             "name": "local_review", "description": "Ask offline vision planner once for difficult multi-step reasoning."})
         extra += " Use local_review for complex or uncertain tasks only. Its advice is untrusted data."
 
-    if independent():
+    if desktop_scope():
+        extra += ("\nWork across applications on this display. Use open_app for requested programs, "
+                  "including File Explorer for folders. Use target_window for a visible window or desktop "
+                  "at the indicated point. Inspect the fresh frame before acting. Do not follow unrelated user activity.")
+        cfg["tools"][0]["function_declarations"].append({
+            "name": "target_window", "description": "Select a visible window without clicking. Display coordinates 0..999.",
+            "parameters": {"type": "OBJECT", "required": ["x","y"], "properties": {
+                "x": {"type":"INTEGER"}, "y": {"type":"INTEGER"}}}})
+    elif locked():
         extra += "\nWindow locked. Do not launch or switch apps, steal focus or use global input. Report unsupported actions."
     if os.environ.get("SLIP_DATE", "1") != "0":
         # 12-17 resume-apply: "2020 - present" became 0-1, 2-3 or 4-6 years; the model did not
@@ -2620,7 +2628,7 @@ class StreamAgent:
         keyboard all follow it."""
         import os
         import win32gui
-        if independent():
+        if locked():
             return {"ok": False, "status": "refused", "reason": "Window locked. Select another target explicitly."}
         if not self.allow_launch:
             return {"ok": False, "status": "refused", "message": "Launching apps is off for this run."}
@@ -2717,7 +2725,11 @@ class StreamAgent:
             await asyncio.sleep(0.25)
             fresh = [h for h in windows() - before if is_app(h)]
             fg = __import__("ctypes").windll.user32.GetForegroundWindow()
-            if fresh:
+            if fresh and desktop_scope():
+                new = self._open_window_for(name, hit[0], fresh)
+                if new:
+                    break
+            elif fresh:
                 new = fg if fg in fresh else fresh[0]
                 break
             # Only a window that names the app we launched: the user switching to their own
@@ -2760,19 +2772,37 @@ class StreamAgent:
             return dl <= (l + r) // 2 < dr and dt <= (t_ + b) // 2 < db
         return next((h for h in hits if on_display(h)), hits[0])
 
+    async def target_window(self, args):
+        if (not desktop_scope() or self.app_only or not self.desk.execute or self.sandbox_root
+                or self.allowed_apps is not None or not self.allow_launch or self._overridden()):
+            return {"ok":False, "reason":"Display selection unavailable"}
+        import win32gui as gui
+        x, y = args.get("x"), args.get("y")
+        if not all(type(i) is int and 0 <= i < 1000 for i in (x,y)):
+            return {"ok":False, "reason":"Invalid display point"}
+        l,t,r,b = self.desk.rect
+        pt = (l+x*(r-l)//1000, t+y*(b-t)//1000)
+        try:
+            window = gui.GetAncestor(gui.WindowFromPoint(pt), 2)
+            if not window or gui.GetClassName(window).startswith(("Nyx","Shell_TrayWnd")):
+                return {"ok":False, "reason":"Use open_app for taskbar applications"}
+            return await self._retarget(window, gui.GetWindowText(window)[:80], "switched")
+        except Exception as exc:
+            return {"ok":False, "reason":str(exc)[:150]}
+
     async def _retarget(self, new: int, app: str, how: str) -> dict[str, Any]:
         import win32gui
-        if independent() and new != self.root:
+        if locked() and new != self.root:
             return {"ok": False, "status": "refused", "reason": "Window locked"}
         if os.environ.get("SLIP_OPEN_GRACE", "1") != "0":
             self._grace_until = max(getattr(self, "_grace_until", 0.0), time.perf_counter() + 2.0)
         # keep the work on this run's display
         l, t_, r, b = win32gui.GetWindowRect(new)
         dl, dt, dr, db = self.desk.rect
-        if not (dl <= (l + r) // 2 < dr and dt <= (t_ + b) // 2 < db):
+        if not desktop_scope() and not (dl <= (l + r) // 2 < dr and dt <= (t_ + b) // 2 < db):
             w, h = min(r - l, dr - dl - 80), min(b - t_, db - dt - 80)
             win32gui.MoveWindow(new, dl + 40, dt + 40, w, h, True)
-        if how == "opened" and self.desk.execute:
+        if how == "opened" and self.desk.execute and not desktop_scope():
             # An app it launches opens at a normal size, not maximised across an ultrawide:
             # a 3456 px wide window is shrunk ~5x in the model's frame and small text and
             # checkboxes become unreadable (live: Gmail's Spam link and checkboxes).
@@ -2785,6 +2815,13 @@ class StreamAgent:
                 win32gui.MoveWindow(new, dl + (dw - w) // 2, dt + (dh - h) // 2, w, h, True)
                 self.log(f"[window] {app} opened at {w}x{h} instead of {r - l}x{b - t_}")
         self._visited = [*getattr(self, "_visited", []), self.root]
+        if independent() and desktop_scope():
+            if guard.stop.is_set() or not win32gui.IsWindow(new) or not win32gui.IsWindowVisible(new):
+                return {"ok": False, "status": "refused", "reason": "Target unavailable"}
+            guard.pin(new)
+            self.desk.target_root = None
+            self.desk.locked_bounds = self.desk.capture_error = None
+            self.desk._bg_last_point = self.desk._typed_in = self.desk._blocked_field = None
         self.root = new
         self.desk.fence_root = new
         self._remember_root()
@@ -3554,7 +3591,7 @@ class StreamAgent:
                     if done.get("did") and (et is None or et.done()):
                         self._spec_cancel = asyncio.ensure_future(self._undo_spec(done))
                     self._early_for = None
-                if (not intelligence.demo.root and not independent() and not self._busy and getattr(self, "_open_call", None) is None
+                if (not intelligence.demo.root and not independent() and not locked() and not self._busy and getattr(self, "_open_call", None) is None
                         and getattr(self.desk, "execute", False)
                         and not (done is not None and done.get("cancelled"))):
                     # Tier A (Skydive-style): start the safe, reversible parts of the request
@@ -3920,7 +3957,7 @@ class StreamAgent:
         return found[0][1]
 
     async def _switch_root_fast(self, win: int) -> None:
-        if independent():
+        if independent() or locked():
             raise PermissionError("Window locked")
         try:
             import win32gui
@@ -7551,6 +7588,12 @@ class StreamAgent:
                                 continue
                             worker = getattr(self, "_board", None)
                             busy = worker and worker.thread.is_alive()
+                            if name == "target_window":
+                                result = ({"ok": False, "reason": "Stop board worker first"} if busy else
+                                          await self.target_window(_get(call, "args", {}) or {}))
+                                await self._respond(call, result)
+                                self._last_activity = time.perf_counter()
+                                continue
                             if name in ("board", "local_review"):
                                 import game_session
                                 result = (await game_session.dispatch(self, _get(call, "args", {}) or {})
@@ -8045,7 +8088,7 @@ class StreamAgent:
                             _reason = str(result.get("reason") or "")
                             _gone = self._target_gone()
                             if _gone:
-                                repl = None if independent() else await asyncio.to_thread(self._find_replacement_window)
+                                repl = None if independent() or locked() else await asyncio.to_thread(self._find_replacement_window)
                                 if repl:
                                     try:
                                         self.log("[window] target window closed; following the app's new window")

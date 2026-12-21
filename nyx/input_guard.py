@@ -8,6 +8,14 @@ def independent():
     return os.getenv('NYX_INPUT_MODE') == 'independent'
 
 
+def desktop_scope():
+    return os.environ.get("NYX_SCOPE") == "desktop" and not os.getenv("NYX_TARGET_PID")
+
+
+def locked():
+    return os.getenv("NYX_SCOPE") == "locked" or (independent() and not desktop_scope())
+
+
 class Guard:
     def __init__(self):
         self.stop = threading.Event()
@@ -17,7 +25,11 @@ class Guard:
 
     def pin(self, hwnd):
         import win32process
-        self.target = (hwnd, win32process.GetWindowThreadProcessId(hwnd))
+        identity = win32process.GetWindowThreadProcessId(hwnd)
+        if self.target != (hwnd, identity):
+            self.busy_until = 0
+            self.held.clear()
+        self.target = (hwnd, identity)
 
     def physical(self, hwnd, vk, down):
         if not self.target:

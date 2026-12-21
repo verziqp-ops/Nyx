@@ -448,6 +448,7 @@ impl App {
         };
         let mut cmd = Command::new(self.python_exe());
         let mode = self.input_mode.to_ascii_lowercase();
+        cmd.env("NYX_SCOPE", if self.selection.is_some() { "locked" } else { "desktop" });
         cmd.env("NYX_VIEW", if self.screen_view { "display" } else { "window" });
         if let Some((_, pid, _)) = &self.selection {
             cmd.env("NYX_TARGET_PID", pid.to_string());
@@ -796,6 +797,7 @@ impl App {
                     let i = choices.iter().position(|item| item.as_ref().map(|v| v.0)
                         == self.selection.as_ref().map(|v| v.0)).unwrap_or(0);
                     self.selection = choices[(i + if back { n-1 } else { 1 }) % n].clone();
+                    self.screen_view = self.selection.is_none();
                 }
                 _ => self.screen_view = !self.screen_view,
             }
@@ -1226,7 +1228,7 @@ impl App {
                 (3u8, "Brain", if brain_now.is_empty() { "Gemini Live".into() } else { brain_now.clone() }, false),
                 (5u8, "Input", self.input_mode.clone(), false),
                 (6u8, "Target", self.selection.as_ref().map(|v| v.2.chars().take(42).collect::<String>())
-                    .unwrap_or_else(|| "Current window".to_string()), false),
+                    .unwrap_or_else(|| "Whole display".to_string()), false),
                 (7u8, "Vision", if self.screen_view { "Whole display".into() } else { "Target window".into() }, false),
                 (4u8, "Permissions", if perms_now.is_empty() { "Ask".into() } else { perms_now.clone() }, false),
             ];
@@ -1900,7 +1902,7 @@ fn main() -> windows::core::Result<()> {
             input_mode: match std::env::var("NYX_INPUT_MODE").as_deref() {
                 Ok("original") => "Original", Ok("shared") => "Shared", _ => "Independent",
             }.to_string(),
-            screen_view: false,
+            screen_view: true,
             selection: None,
             perms: String::new(),
             settings_rows: Vec::new(),
