@@ -720,9 +720,12 @@ def stream_live_config(goal: str, *, media_resolution: str = "MEDIA_RESOLUTION_M
     cfg["tools"][0]["function_declarations"].append(workspace_tools.TOOL)
     cfg["tools"][0]["function_declarations"].append(intelligence.TOOL)
     extra += workspace_tools.INSTRUCTION + intelligence.GUIDE
+    import desktop_primitives
+    cfg["tools"][0]["function_declarations"].append(desktop_primitives.SEARCH_TOOL)
+    extra += desktop_primitives.GUIDE
     if files_tool.enabled():
         extra += ("\nFor a user-requested Desktop file task, use files(scope=desktop,op=list) to read actual names, "
-                  "then mkdir, move, or rename as needed. This works without opening Explorer or moving the physical cursor. "
+                  "then mkdir, move, copy, or rename as needed. This works without opening Explorer or moving the physical cursor. "
                   "Resolve references against the listing; do not guess ambiguous names. Never delete or overwrite files. "
                   "Use verified did/problems from the tool to report exactly what happened. Do not use the desktop scope "
                   "to escape a locked app, sandbox or other restriction. For literal icon rearrangement on the desktop "
@@ -7639,7 +7642,7 @@ class StreamAgent:
                                 self._last_activity = time.perf_counter()
                                 continue
                             if busy and (name in ("act", "open_app", "find", "paste_diagram")
-                                         or name == "workspace" and (_get(call, "args", {}) or {}).get("op") in ("selection", "draft", "insert_image")):
+                                         or name == "web_search" or name == "workspace" and (_get(call, "args", {}) or {}).get("op") in ("selection", "select_all", "copy_selection", "paste_text", "draft", "insert_image")):
                                 await self._respond(call, {"ok": False, "reason": "Stop board worker before other input"})
                                 continue
                             if busy and name == "done" and not persistent:
@@ -7935,6 +7938,14 @@ class StreamAgent:
                                              and _get(call, "args", {}).get("scope") == "desktop")):
                                 await self._respond(call, {"ok": False, "reason": self.desk.capture_error})
                                 await self.send_frame()
+                                continue
+                            if name == "web_search":
+                                import desktop_primitives
+                                result = await desktop_primitives.search(self, _get(call, "args", {}) or {})
+                                if result.get("ok"):
+                                    self.done_steps.append(result.get("evidence", "Search submitted; inspect results"))
+                                await self._respond(call, result)
+                                self._last_activity = time.perf_counter()
                                 continue
                             if name == "workspace":
                                 from workspace_tools import dispatch

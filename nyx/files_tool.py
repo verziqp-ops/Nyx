@@ -21,11 +21,11 @@ TOOL: dict[str, Any] = {
                    "folders] to=<folder inside it>. op=rename name=<old> new_name=<new>. Never deletes "
                    "or overwrites. Use names exactly as listed (with extensions).",
     "parameters": {"type": "OBJECT", "required": ["op"], "properties": {
-        "op": {"type": "STRING", "description": "list | mkdir | move | rename"},
+        "op": {"type": "STRING", "description": "list | mkdir | move | copy (desktop files only) | rename"},
         "scope": {"type": "STRING", "enum": ["explorer", "desktop"], "description": "Default explorer; desktop only for an explicit task about personal desktop files."},
         "names": {"type": "ARRAY", "items": {"type": "STRING"},
-                  "description": "mkdir: new folder names; move: names of files/folders to move"},
-        "to": {"type": "STRING", "description": "move: destination folder name (relative to the shown folder)"},
+                  "description": "mkdir: new folder names; move/copy: exact names of files or folders (copy supports files only)"},
+        "to": {"type": "STRING", "description": "move/copy: destination folder name (relative to the shown folder)"},
         "name": {"type": "STRING", "description": "rename: current name"},
         "new_name": {"type": "STRING", "description": "rename: new name"},
     }},

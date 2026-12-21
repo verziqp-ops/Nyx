@@ -1,7 +1,7 @@
 """Pure per-task recovery bookkeeping; never executes desktop input."""
 class TaskAttempts:
     LIMIT = 6
-    MUTATIONS = frozenset({"act", "open_app", "target_window", "files", "paste_diagram"})
+    MUTATIONS = frozenset({"act", "open_app", "target_window", "files", "paste_diagram", "web_search"})
     def __init__(self):
         self.failures = 0
 

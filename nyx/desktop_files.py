@@ -3,6 +3,7 @@ from pathlib import Path
 import os
 import re
 import stat
+import hashlib
 
 MAX_ITEMS = 100
 RESERVED = re.compile(r"^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)", re.I)
@@ -53,6 +54,31 @@ def listing(base):
             "omitted": skipped + max(0, len(folders)-500) + max(0, len(files)-500)}
 
 
+def copy_verified(src, target, cancelled):
+    # Exclusive create avoids replacing an existing file even if it appeared after the check.
+    created = False
+    try:
+        source_hash = hashlib.sha256()
+        with src.open("rb") as inp, target.open("xb") as out:
+            created = True
+            while True:
+                if cancelled():
+                    raise InterruptedError("Copy stopped")
+                chunk = inp.read(1024 * 1024)
+                if not chunk:
+                    break
+                source_hash.update(chunk)
+                out.write(chunk)
+        with target.open("rb") as inp:
+            if hashlib.file_digest(inp, "sha256").digest() != source_hash.digest():
+                raise OSError("Copy verification failed")
+        safe_item(target)
+    except BaseException:
+        if created:
+            target.unlink(missing_ok=True)
+        raise
+
+
 def run(base, args, cancelled=lambda: False):
     base = Path(base).resolve(strict=True)
     if not base.is_dir():
@@ -62,7 +88,7 @@ def run(base, args, cancelled=lambda: False):
     op = args.get("op")
     if op == "list":
         return {"ok": True, "status": "listed", **listing(base)}
-    if op not in ("mkdir", "move", "rename"):
+    if op not in ("mkdir", "move", "copy", "rename"):
         raise ValueError("Unsupported Desktop operation")
     names = [args.get("name")] if op == "rename" else args.get("names")
     if not isinstance(names, list) or not 1 <= len(names) <= MAX_ITEMS:
@@ -71,7 +97,7 @@ def run(base, args, cancelled=lambda: False):
     if len({n.casefold() for n in names}) != len(names):
         raise ValueError("Duplicate names")
     dest = None
-    if op == "move":
+    if op in ("move", "copy"):
         dest = safe_item(base / plain_name(args.get("to")))
         if not dest.is_dir():
             raise ValueError("Destination must be an existing Desktop folder")
@@ -96,7 +122,7 @@ def run(base, args, cancelled=lambda: False):
                 done.append(f"Verified Desktop folder created: {name}")
                 continue
             # Only direct children of the known Desktop; never follow links.
-            if op == "move":
+            if op in ("move", "copy"):
                 safe_item(dest)
                 if src == dest or src.name.casefold() == dest.name.casefold():
                     raise ValueError("Cannot move a folder into itself")
@@ -108,6 +134,12 @@ def run(base, args, cancelled=lambda: False):
             safe_item(src)
             if exists(target):
                 raise FileExistsError("Destination exists; nothing overwritten")
+            if op == "copy":
+                if not src.is_file():
+                    raise ValueError("Folder copy is not supported; copy named regular files only")
+                copy_verified(src, target, cancelled)
+                done.append(f"Verified Desktop copy: {name} -> {target.relative_to(base)}")
+                continue
             # On Windows rename refuses to overwrite and remains on the same volume.
             # No copy/delete fallback: a cross-volume or locked file is reported as refused.
             src.rename(target)
