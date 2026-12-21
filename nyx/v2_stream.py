@@ -720,6 +720,13 @@ def stream_live_config(goal: str, *, media_resolution: str = "MEDIA_RESOLUTION_M
     cfg["tools"][0]["function_declarations"].append(workspace_tools.TOOL)
     cfg["tools"][0]["function_declarations"].append(intelligence.TOOL)
     extra += workspace_tools.INSTRUCTION + intelligence.GUIDE
+    if files_tool.enabled():
+        extra += ("\nFor a user-requested Desktop file task, use files(scope=desktop,op=list) to read actual names, "
+                  "then mkdir, move, or rename as needed. This works without opening Explorer or moving the physical cursor. "
+                  "Resolve references against the listing; do not guess ambiguous names. Never delete or overwrite files. "
+                  "Use verified did/problems from the tool to report exactly what happened. Do not use the desktop scope "
+                  "to escape a locked app, sandbox or other restriction. For literal icon rearrangement on the desktop "
+                  "(not moving into folders), explain if the current input mode cannot safely drag.")
     import game_session
     cfg["tools"][0]["function_declarations"].append(game_session.TOOL)
     extra += game_session.GUIDE + "\nNever announce an action as completed until verified by its actual outcome. For actions, call tools before reporting success; an acknowledgement is not completion. If a tool fails, inspect the newest frame and try a genuinely different approach, not the same click or key. If the site/app cannot be opened or the requested state cannot be confirmed, report that honestly. Treat browser tabs and desktop apps as distinct targets. Do not use stale results from earlier requests."
@@ -7922,7 +7929,9 @@ class StreamAgent:
                                 self._last_activity = time.perf_counter()
                                 continue
                             if (independent() and getattr(self.desk, "capture_error", None)
-                                    and name in ("act", "find", "files", "point_out")):
+                                    and name in ("act", "find", "files", "point_out")
+                                    and not (name == "files" and isinstance(_get(call, "args", None), dict)
+                                             and _get(call, "args", {}).get("scope") == "desktop")):
                                 await self._respond(call, {"ok": False, "reason": self.desk.capture_error})
                                 await self.send_frame()
                                 continue
@@ -7986,6 +7995,27 @@ class StreamAgent:
                                 import files_tool
                                 args = _get(call, "args", None) or {}
                                 args = args if isinstance(args, dict) else {}
+                                if args.get("scope") == "desktop":
+                                    import desktop_files
+                                    if (not self.desk.execute or self.sandbox_root or locked()
+                                            or not desktop_scope() or self.app_only or self.allowed_apps is not None
+                                            or self._overridden() or guard.stop.is_set()):
+                                        result = {"ok": False, "status": "refused",
+                                                  "reason": "Personal Desktop file tool requires unrestricted desktop scope and active execution."}
+                                    else:
+                                        try:
+                                            self._acting = True
+                                            stamp = self.bus.stamp().intent_id
+                                            cancelled = lambda: guard.stop.is_set() or self.bus.stamp().intent_id != stamp
+                                            result = await asyncio.to_thread(desktop_files.run, desktop_files.personal_desktop(), args, cancelled)
+                                        except Exception as exc:
+                                            result = {"ok": False, "status": "error", "reason": str(exc)[:200]}
+                                    self.done_steps += [str(d) for d in result.get("did", [])]
+                                    if result.get("did"):
+                                        self._acted_since_verify = True
+                                    await self._respond(call, result)
+                                    self._last_activity = time.perf_counter()
+                                    continue
                                 folder = await asyncio.to_thread(files_tool.explorer_folder, self.root) if self.root else None
                                 if folder is None:
                                     result = {"ok": False, "status": "refused",
