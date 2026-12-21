@@ -61,12 +61,12 @@ jobs:
         id: protect
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/feature/nyx-enhancements' && github.repository == 'verziqp-ops/Nyx'
         env:
-          ZIP_KEY: ${{ secrets.NYX_ZIP_PASSWORD }}
+          ZIP_KEY: ${{ secrets.NYX_ZIP_PASSWORD || secrets.OKTOFUN }}
         shell: pwsh
         run: |
           $configured = ![string]::IsNullOrWhiteSpace($env:ZIP_KEY)
           if (!$configured) {
-            Write-Host "::notice::No NYX_ZIP_PASSWORD. Build only, nothing uploaded."
+            Write-Host "::notice::No archive secret. Build only, nothing uploaded."
             $env:ZIP_KEY = [Convert]::ToHexString([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
           }
           if ($env:ZIP_KEY.Length -lt 24 -or $env:ZIP_KEY -match '[\r\n]') { throw "Use a random 24+ character secret" }
